@@ -1,0 +1,674 @@
+# CASPER — Development Roadmap
+
+> Phased plan for building CASPER. Companion to [CASPER.md](CASPER.md) (identity and principles) and [ARCHITECTURE.md](ARCHITECTURE.md) (target architecture).
+
+---
+
+## 0. How to Read This Roadmap
+
+### Status markers
+
+| Status | Meaning |
+|---|---|
+| **Planned** | Not started. |
+| **In Progress** | Actively being worked on. |
+| **Completed** | Implemented **and verified** (the code runs and the acceptance criteria pass). |
+| **Blocked** | Cannot proceed until a stated decision or dependency is resolved. |
+
+**Rule.** Nothing is marked *Completed* on the strength of intent, a design document, or a partial implementation. A phase moves to *Completed* only when its Definition of Done is met and checked.
+
+### Scope discipline
+
+- Each phase ships something usable on its own. No phase depends on a later phase to be worth having.
+- A phase's tasks are the agreed scope. New ideas go to a later phase or a backlog note, not into the current one.
+- Phases 5–7 are independent of each other and can be reordered if the owner's priorities change — the UI (Phase 7) is not a prerequisite for voice (Phase 5), and voice is not a prerequisite for automation (Phase 6).
+
+### Effort
+
+No calendar estimates are given. A solo developer working part-time should expect each phase to expand when a subsystem first meets real hardware or real APIs. The phases are ordered by *dependency*, not by calendar.
+
+### Current position
+
+| Phase | Status |
+|---|---|
+| Phase 0 — Research and Architecture | **In Progress** — documentation and the stack decision are complete; the Phase 0 voice audition, the v1 provider shortlist and the remaining §12 decisions are outstanding. |
+| Phase 1 — Core Foundation | **In Progress** — core skeleton, config, logging, credentials, lifecycle, domain types, CLI and tests are implemented and passing. See §Phase 1 for the exact checklist state. |
+| Phase 2 — AI Intelligence | Planned |
+| Phase 3 — Agent Ecosystem | Planned |
+| Phase 4 — Memory | Planned |
+| Phase 5 — Voice | Planned |
+| Phase 6 — Automation | Planned |
+| Phase 7 — User Interface | Planned |
+| Phase 8 — Optimization and Expansion | Planned |
+
+---
+
+## 1. Phase Dependency Map
+
+```mermaid
+flowchart LR
+    P0[Phase 0<br/>Research and Architecture] --> P1[Phase 1<br/>Core Foundation]
+    P1 --> P2[Phase 2<br/>AI Intelligence]
+    P2 --> P3[Phase 3<br/>Agent Ecosystem]
+    P2 --> P4[Phase 4<br/>Memory]
+    P2 --> P5[Phase 5<br/>Voice]
+    P3 --> P6[Phase 6<br/>Automation]
+    P5 --> P6
+    P1 --> P7[Phase 7<br/>User Interface]
+    P2 --> P7
+    P6 --> P8[Phase 8<br/>Optimization and Expansion]
+    P7 --> P8
+```
+
+---
+
+# Phase 0 — Research and Architecture
+
+**Status: In Progress**
+
+## Objectives
+
+- Turn the vision into requirements specific enough to build against.
+- Decide the technology stack, with the trade-offs recorded rather than assumed.
+- Produce the architecture blueprint that later phases implement.
+- Stand up a development environment that a solo developer can work in comfortably.
+
+## Major Tasks
+
+| # | Task | Notes |
+|---|---|---|
+| 0.1 | Requirements gathering | Write down what CASPER must do in the first usable version, what it must never do, and the owner's actual daily workflows. Prioritize the 3–5 real tasks it should handle on day one. |
+| 0.2 | Technology evaluation | Evaluate the candidates in [ARCHITECTURE.md](ARCHITECTURE.md) §10 — language/runtime, UI approach, storage, wake-word, STT, TTS. Score on: AI ecosystem, Windows integration, solo-dev speed, privacy, cost. |
+| 0.3 | Stack decision | Pick the language/runtime and the core structure (monolith vs. core+UI process). Record the reasoning in a short decision note. |
+| 0.4 | Provider shortlist | Choose the AI provider(s) for v1 and the local-model policy. Capture the expected cost per typical exchange. |
+| 0.5 | Architecture plan | Finalize the subsystem boundaries, the provider contract, the permission model, and the memory approach. |
+| 0.6 | Voice research | Test candidate TTS voices and wake-word engines against the required voice identity ("deep male, conversational, slightly futuristic") before committing. |
+| 0.7 | Development environment | Editor, language runtime, version control, formatter/linter, test runner, dependency management, `.gitignore` including credential files. |
+| 0.8 | Repository setup | Initialize version control, create the branch strategy, and set up a `.bak`-style backup convention for configuration changes per the owner's rules. |
+| 0.9 | Documentation foundation | `CASPER.md`, `ARCHITECTURE.md`, `ROADMAP.md`. **(Done — this is the current deliverable.)** |
+
+## Dependencies
+
+- None. This is the entry point.
+- Nothing later can start until 0.3 (stack) and 0.5 (architecture) are decided.
+
+## Expected Deliverables
+
+- `CASPER.md` — identity, vision, principles. ✅
+- `ARCHITECTURE.md` — subsystem blueprint with component relationships, data flows, lifecycles, security boundaries, technology options. ✅
+- `ROADMAP.md` — this document. ✅
+- A requirements note listing v1 scope, explicit non-goals, and the priority workflows.
+- A stack decision note with reasoning and rejected alternatives.
+- A configured development environment and an initialized repository.
+
+## Definition of Done
+
+- [x] The three foundation documents exist, are consistent with each other, and describe no feature as implemented that is not.
+- [ ] Requirements are written down, with non-goals stated explicitly.
+- [ ] The language/runtime and core structure are decided and recorded with reasoning.
+- [ ] The v1 provider set and local-model policy are decided.
+- [ ] A stack decision note exists covering every category in [ARCHITECTURE.md](ARCHITECTURE.md) §10.
+- [ ] A wake-word engine and a TTS voice have been auditioned against the voice identity.
+- [ ] The development environment builds and runs a trivial program in the chosen stack.
+- [ ] The repository is initialized with a `.gitignore` that excludes credentials, `.env` files, and local data.
+- [ ] The open questions in [ARCHITECTURE.md](ARCHITECTURE.md) §12 are answered or explicitly deferred with an owner.
+
+## Potential Technical Challenges
+
+| Challenge | Handling |
+|---|---|
+| Analysis paralysis over the stack choice | Time-box the evaluation. Pick the option that is fastest to build in, not the most elegant on paper. |
+| Under-specified requirements | Derive them from the owner's actual recurring tasks, not from a feature wishlist. |
+| Windows integration constraints surfacing late | Evaluate desktop automation and audio access during Phase 0, not in Phase 5. |
+| Voice identity proving hard to meet | Test TTS voices in Phase 0 — it changes the product's identity if it fails. |
+| Scope creep from the "long-term capabilities" list | Treat that list as the destination, not the plan. |
+
+---
+
+# Phase 1 — Core Foundation
+
+**Status: In Progress**
+
+## Objectives
+
+- A runnable CASPER process with a clean, tested skeleton.
+- Configuration and logging in place, so every later phase can rely on them.
+- An extension mechanism for subsystems, so new features plug in without editing the core.
+
+## Major Tasks
+
+| # | Task | Notes |
+|---|---|---|
+| 1.1 | Project structure | Directories for core, providers, agents, memory, tools, voice, UI, and tests. Mirror the subsystem boundaries in [ARCHITECTURE.md](ARCHITECTURE.md) §3. |
+| 1.2 | Application lifecycle | Entry point, dependency construction, subsystem registration, ordered startup, graceful shutdown, health/status reporting. |
+| 1.3 | Subsystem registry | A small interface (`on_start`, `on_ready`, `on_shutdown`) so subsystems register themselves and the core stays free of feature imports. |
+| 1.4 | Configuration management | Two-tier config (user settings vs. system config), strict validation at startup, no silent defaults for invalid values. |
+| 1.5 | Credential store integration | Store and retrieve provider API keys via the OS credential store. No plaintext config file, no keys in logs or command-line arguments. |
+| 1.6 | Logging | Structured logs, levels, correlation IDs, redaction of secrets and sensitive values, rotating files with a size cap. |
+| 1.7 | Error handling | The common error taxonomy from [ARCHITECTURE.md](ARCHITECTURE.md) §7, plus a top-level handler that reports failures with cause and next step rather than crashing silently. |
+| 1.8 | Data model | The core domain types: `Request`, `Response`, `Message`, `Turn`, `Conversation`, `ToolCall`, `ToolResult`, `MemoryItem`, `PermissionDecision`. |
+| 1.9 | Test harness | Unit test runner wired up, plus the first tests over config validation, logging redaction, and the error taxonomy. |
+| 1.10 | CLI entry point | A `casper` command that starts the process, reports status, and accepts a text request — the first end-to-end path, without any model or voice. *(Done — `casper.cli`, console script `casper`.)* |
+
+## Dependencies
+
+- Phase 0 complete, especially the stack decision (0.3).
+- Nothing from later phases. This phase must be independently shippable.
+
+## Expected Deliverables
+
+- A runnable application skeleton.
+- A documented subsystem registration API.
+- Config schema with validation and a documented format.
+- Logging with correlation-ID support and redaction verified by test.
+- The core domain type definitions.
+- A passing test suite covering the Phase 1 scope.
+
+## Definition of Done
+
+- [x] `casper` starts, reports healthy status, and shuts down cleanly.
+- [x] A subsystem can be added by implementing one interface and registering it, with no edit to the core startup logic.
+- [x] Configuration loads, validates, and rejects invalid values loudly with a message naming the offending key.
+- [x] A credential added through the credential store is readable by the app and absent from config files, logs, and process arguments. *(Verified against Windows Credential Manager with a canary value.)*
+- [x] Every log line carries a correlation ID and a level; secrets and sensitive values are redacted.
+- [x] The error taxonomy is implemented and unit-tested.
+- [x] Core domain types are defined and documented.
+- [x] The test suite passes and covers config, redaction, and the error taxonomy. *(89 tests passing.)*
+- [x] The repository contains no credential material, and `.gitignore` covers `.env` and local data paths.
+- [ ] The core exposes a real subsystem that the Phase 2 Central Intelligence registers — the registry is proven by tests, but the core itself registers nothing yet.
+
+## Potential Technical Challenges
+
+| Challenge | Handling |
+|---|---|
+| Premature abstraction of the registry | Keep the registry interface minimal. Add capability only when a second real subscriber appears. |
+| Config sprawl | Two tiers only, and validation at the boundary. Do not invent a third tier. |
+| Leaking secrets through logging | Redact at the logging boundary, not at each call site. Test with a canary value. |
+| Async vs. sync mismatch across subsystems | Settle the concurrency model in Phase 0/1 and apply it consistently; changing it later is expensive. |
+
+---
+
+# Phase 2 — AI Intelligence
+
+**Status: Planned**
+
+## Objectives
+
+- CASPER can hold a real text conversation with a real model.
+- The provider boundary exists and is honoured.
+- The router picks appropriate models and handles failures predictably.
+
+## Major Tasks
+
+| # | Task | Notes |
+|---|---|---|
+| 2.1 | Provider contract | Define the internal provider interface: capabilities, model listing, streaming completion, health. |
+| 2.2 | First provider adapter | Implement for the chosen v1 provider(s), including streaming and the common error mapping. |
+| 2.3 | Model metadata | Per-model capability and cost metadata: context size, tool support, streaming, price. The router reads this; nothing hardcodes a price. |
+| 2.4 | Model selection | Rules mapping request type to a model tier: conversation, extraction, tool use, long-horizon reasoning, trivial command. |
+| 2.5 | Model routing | Implement the selection order from [ARCHITECTURE.md](ARCHITECTURE.md) §3.3, including explicit overrides, agent defaults, capability checks, and policy filters. |
+| 2.6 | Fallback chain | Explicit, configured fallback on rate-limit/unavailability. A refusal is never rerouted. |
+| 2.7 | Conversation engine | Context assembly: system/persona prompt, recent turns, injected memory, tool results. Context-window management when the history grows. |
+| 2.8 | Central intelligence | The single request entry point: classify conversational vs. task, delegate, finalize, return. |
+| 2.9 | Streaming path | Token-by-token delivery through the engine to the caller. |
+| 2.10 | System prompt | The persona and behavioural rules from [CASPER.md](CASPER.md) §5–§6, expressed as the prompt CASPER actually runs with. |
+| 2.11 | Cost and usage tracking | Record tokens, model, latency, and estimated cost per request; surface the totals. |
+
+## Dependencies
+
+- Phase 1 complete (logging, config, domain types, error taxonomy).
+- A provider credential in the OS credential store.
+- Provider shortlist decision (0.4).
+
+## Expected Deliverables
+
+- A working text conversation: input → provider → streamed response.
+- At least two provider adapters, or one adapter plus the contract exercised against a mock — proving the boundary is real.
+- A documented routing policy with its fallback chain.
+- A conversation engine with context assembly and trimming.
+- The Central Intelligence entry point.
+- Per-request cost and usage reporting.
+
+## Definition of Done
+
+- [ ] A text request produces a streamed, context-aware response.
+- [ ] Adding a second provider requires changes only inside its adapter.
+- [ ] The router selects by task type and honours explicit overrides.
+- [ ] A simulated rate-limit on the primary provider falls back to the configured next model, and the fallback is logged and visible.
+- [ ] A refusal is surfaced as the answer, not rerouted.
+- [ ] Conversations longer than the context window are trimmed or summarized without silent loss — what was dropped is recorded.
+- [ ] Per-request token counts, model used, latency, and estimated cost are recorded and retrievable.
+- [ ] The system prompt reflects the personality and behavioural rules in [CASPER.md](CASPER.md) §5–§6.
+- [ ] Tests cover the routing rules, the fallback chain, and context trimming.
+
+## Potential Technical Challenges
+
+| Challenge | Handling |
+|---|---|
+| Provider API drift | Keep each adapter thin; map provider errors into the common taxonomy immediately. |
+| Retrying into a bill | Retries and fallbacks can multiply cost. Cap retries, track spend, and make the chain explicit. |
+| Streaming and context trimming interaction | Trim before the request, not mid-stream. |
+| Prompt size growth | Keep the system prompt stable and put volatile content last, so provider-side prompt caching stays effective. |
+
+---
+
+# Phase 3 — Agent Ecosystem
+
+**Status: Planned**
+
+## Objectives
+
+- CASPER can delegate work to focused agents.
+- Agents can call tools, and every tool call passes the permission gate.
+- New agents are added as configuration, not code.
+
+## Major Tasks
+
+| # | Task | Notes |
+|---|---|---|
+| 3.1 | Agent definition | The declarative bundle: name, system prompt, tool allowlist, model preference, memory scope. |
+| 3.2 | Agent registry | Register, look up, and list agents by name and capability. |
+| 3.3 | Agent selection | Map a request to an agent — by explicit request, keyword/capability match, or the orchestrator's own judgement. |
+| 3.4 | Tool definition | A tool declares name, description, JSON-schema input, risk class, and required scope. The schema is what the model sees. |
+| 3.5 | Tool calling loop | Model proposes a tool → permission gate → execute → return result → repeat until the agent answers or a limit is hit. |
+| 3.6 | Agent orchestration | Context building, limits (tool-call count, wall-clock timeout, nesting depth), failure handling, and aggregation of results. |
+| 3.7 | First agents | General, Research, Developer, System — as declared bundles. |
+| 3.8 | Tool result contract | Structured success/error results returned to the model as tool results, including denial of permission as a recoverable error. |
+| 3.9 | Agent run history | Every run recorded: agent, model, tool calls, permissions, outcome, duration, cost. |
+
+## Dependencies
+
+- Phase 2 complete (the model must be able to emit tool calls).
+- Phase 1 permission and logging foundations.
+
+## Expected Deliverables
+
+- A working agent that calls a tool and returns a correct answer.
+- The agent definition format and registry.
+- The tool-call loop with limits and structured results.
+- The initial four agent definitions.
+- An agent-run history with full audit detail.
+
+## Definition of Done
+
+- [ ] A request routed to the Research agent performs a search and returns a sourced answer.
+- [ ] A new agent is added by writing a definition file — no orchestrator or core code changes.
+- [ ] An agent can only invoke tools on its allowlist; anything else is refused before reaching the executor.
+- [ ] A tool call blocked by the permission gate returns an error the model can respond to, rather than aborting the run.
+- [ ] The orchestrator enforces tool-call count, wall-clock, and nesting-depth limits, and reports which limit was hit.
+- [ ] Every run is reconstructable from the logs: model, tool calls, permission decisions, outcome, cost.
+- [ ] Tests cover allowlist enforcement, permission denial, and the limit paths.
+
+## Potential Technical Challenges
+
+| Challenge | Handling |
+|---|---|
+| Runaway loops | Hard limits plus a wall-clock timeout; a limit hit is reported, not retried indefinitely. |
+| Agent sprawl | Keep agents declarative and few. New behaviour belongs in an existing agent's prompt or tools before it belongs in a new agent. |
+| Permission fatigue | Auto-approve safe/routine scopes; ask only for sensitive and critical ones. Too many prompts train the owner to click "yes". |
+| Context bloat across sub-agents | Pass summaries and specific data between agents, not entire transcripts. |
+
+---
+
+# Phase 4 — Memory
+
+**Status: Planned**
+
+## Objectives
+
+- CASPER remembers what matters across sessions, and the owner can see and correct it.
+- Retrieval improves answers without flooding the context window.
+- Memory is inspectable and exportable — never an opaque store.
+
+## Major Tasks
+
+| # | Task | Notes |
+|---|---|---|
+| 4.1 | Conversation persistence | Store conversations and turns; support browse, search, export, and delete. |
+| 4.2 | Memory store | The persistent store for preferences, projects, facts, and episodes, with scope and timestamps. |
+| 4.3 | Extraction | Identify durable, user-relevant candidates from a conversation — not every turn. |
+| 4.4 | Write policy | Score candidates for relevance and durability, deduplicate, and record why each entry was stored. Explicit "remember this" always wins. |
+| 4.5 | Retrieval | Build a query from the request, search the store, rank by relevance and recency, and inject the top items with their source and timestamp. |
+| 4.6 | Context integration | Wire retrieval into the conversation engine's context assembly, within a token budget. |
+| 4.7 | Short-term memory | The session-scoped working buffer: recent turns and derived working state, evicted on overflow or session end. |
+| 4.8 | Memory management UI hooks | Expose the data through the core state API so the Phase 7 UI can browse, edit, and delete. |
+| 4.9 | Export and backup | Plain-text export of conversations and memory; a documented backup and restore path. |
+| 4.10 | Privacy controls | Per-type and per-item visibility, "forget this" that actually deletes, and a limit on what is retained. |
+| 4.11 | Semantic search (optional) | Only if keyword retrieval measurably falls short — a decision point, not a default. |
+
+## Dependencies
+
+- Phase 2 complete (the conversation engine assembles the context that retrieval feeds).
+- Phase 1 storage and config foundations.
+- Storage decision from [ARCHITECTURE.md](ARCHITECTURE.md) §10.7.
+
+## Expected Deliverables
+
+- Persistent conversations with browse, search, export, and delete.
+- A working memory store with extraction, write policy, and retrieval.
+- Retrieval integrated into context assembly.
+- A backup/restore path for conversations and memory.
+- Privacy controls and honest deletion.
+
+## Definition of Done
+
+- [ ] A preference stated once is recalled in a later, unrelated session.
+- [ ] Every stored memory entry shows its type, scope, timestamp, and the reason it was written.
+- [ ] The owner can list, edit, and delete any entry, and a deleted entry never appears in a later retrieval.
+- [ ] Retrieval injects only the top-scoring items, within a token budget, and the model can tell where each came from.
+- [ ] A conversation survives an application restart.
+- [ ] Conversations and memory export to plain text and restore correctly.
+- [ ] Corrupt-store degradation is tested: CASPER starts with an empty store and preserves the corrupt file.
+- [ ] Tests cover extraction, the write policy, ranking, and deletion.
+
+## Potential Technical Challenges
+
+| Challenge | Handling |
+|---|---|
+| Storing noise | A strict write policy beats a permissive one. Recall that is too narrow is fixable; a store full of junk is not. |
+| Stale memory | Timestamp every entry, prefer recent items, and let the owner expire or delete entries. |
+| Context bloat | Cap the injected memory budget; rank hard. |
+| Privacy drift | Local, plaintext-readable, exportable, and deletable by hand. No embeddings-only storage the owner cannot read. |
+| Duplicate entries | Deduplicate on write with a similarity check against existing entries. |
+
+---
+
+# Phase 5 — Voice
+
+**Status: Planned**
+
+## Objectives
+
+- CASPER becomes hands-free: wake word in, spoken answer out.
+- The voice matches the identity defined in [CASPER.md](CASPER.md) §7.
+- Voice failure degrades to text rather than breaking the assistant.
+
+## Major Tasks
+
+| # | Task | Notes |
+|---|---|---|
+| 5.1 | Audio capture | Continuous capture from the default input device; device selection and level monitoring. |
+| 5.2 | Wake-word detection | Engine selection (Phase 0), the "Hey Casper" model, natural variants, continuous listening with low CPU cost. |
+| 5.3 | Wake-to-utterance handoff | The audio buffer following the wake phrase is passed to recognition, so the instruction is not clipped. |
+| 5.4 | Speech recognition | STT with partial and final transcripts; confidence reporting; no-speech and noise handling. |
+| 5.5 | Text-to-speech | The chosen engine and voice; spoken-text rendering (strip markdown, expand abbreviations, read identifiers sensibly). |
+| 5.6 | Streaming speech | Speak the first sentence while later text is still generating. |
+| 5.7 | Voice conversation lifecycle | Wake → capture → transcribe → respond → speak → stand by again, with clean interruption at every step. |
+| 5.8 | Barge-in and playback interruption | The user can speak over CASPER and it stops. |
+| 5.9 | Voice indicators | A visible state (listening / thinking / speaking / blocked) — required for voice to feel trustworthy. |
+| 5.10 | Voice settings | Voice selection, speed, pitch, wake sensitivity, and a push-to-talk fallback when the microphone is unavailable. |
+| 5.11 | Accuracy and latency tuning | Measure end-to-end latency (wake → first audio) and transcription error rate on the owner's actual speech and environment. |
+
+## Dependencies
+
+- Phase 2 complete (the response path that speech feeds).
+- Phase 0 voice research (0.6) — engine and voice decisions.
+- Phase 7 not required, but the Phase 7 UI provides the settings surface; a minimal built-in indicator is included here so voice is not blocked on it.
+
+## Expected Deliverables
+
+- Continuous low-CPU wake-word detection.
+- A full spoken turn: wake phrase → command → spoken response.
+- Streaming speech with interruption support.
+- Voice settings and a push-to-talk fallback.
+- Measured end-to-end latency.
+
+## Definition of Done
+
+- [ ] "Hey Casper" activates CASPER reliably in the owner's real environment (measured over a defined sample of utterances).
+- [ ] The utterance immediately following the wake phrase is captured in full — no clipped first word.
+- [ ] A spoken request produces a spoken response with no manual step in between.
+- [ ] Partial transcripts appear while the user is still speaking.
+- [ ] The user can interrupt playback and CASPER stops immediately.
+- [ ] The voice matches the identity direction: deep male, warm, natural, non-robotic.
+- [ ] Spoken output contains no markdown, tables, or bullet lists.
+- [ ] Microphone unavailable or STT failure results in a clear message and a working text path — voice failure never breaks the assistant.
+- [ ] Idle listening CPU and memory use are measured and acceptable for an always-on process.
+- [ ] Tests cover the wake-to-utterance handoff, the spoken-text rendering rules, and interruption handling.
+
+## Potential Technical Challenges
+
+| Challenge | Handling |
+|---|---|
+| False wake activations in a noisy room | Tune sensitivity, require a minimum confidence, and log activations for analysis. |
+| Audio device contention | Single owner of the input device; handle device-change events. |
+| Latency stacking (STT → model → TTS) | Stream at every stage; measure each stage separately. |
+| TTS cost | If cloud TTS is chosen, track characters and cost per session. |
+| Clipped wake phrase | Buffer audio continuously and hand the post-wake window to recognition. |
+| Voice identity shortfall | Resolve in Phase 0 by auditioning, not at the end of Phase 5. |
+
+---
+
+# Phase 6 — Automation
+
+**Status: Planned**
+
+## Objectives
+
+- CASPER acts on the machine: launch apps, work with files, run permitted commands.
+- Every side effect passes the permission gate and is audited.
+- The permission model is usable — not a wall of prompts, and not a wall of silence.
+
+## Major Tasks
+
+| # | Task | Notes |
+|---|---|---|
+| 6.1 | Tool executor | Execute a validated tool call: resolve scope, check permission, run scoped, return a structured result. |
+| 6.2 | Permission model | Implement the four tiers (safe / routine / sensitive / critical) from [ARCHITECTURE.md](ARCHITECTURE.md) §3.17, with per-scope grants and a "remember my choice" option for sensitive actions only. |
+| 6.3 | Approval UX | A clear prompt stating the exact tool, target, and arguments; approve / deny; timed-out denial is a deny. |
+| 6.4 | Audit log | Every decision — approved, denied, auto-approved, timed out — with tool, arguments, requesting agent, and timestamp. |
+| 6.5 | System tools | Launch and focus applications; read and write files within allowed paths; system status; volume and media control. |
+| 6.6 | Desktop automation | OS accessibility APIs first, coordinate clicking as fallback; structured results over screenshots. |
+| 6.7 | Web intelligence tools | Search, fetch, extract readable text, and summarize with source attribution. Retrieved content is treated as data, never instructions. |
+| 6.8 | Developer tools | Scoped shell execution, filesystem access within project boundaries, Git read operations, build/test invocation. |
+| 6.9 | Injection defence | Sanitize and mark retrieved web/file content as untrusted; verify that untrusted content cannot cause tool calls on its own. |
+| 6.10 | Background and scheduled tasks | If approved (open question 9 in [ARCHITECTURE.md](ARCHITECTURE.md) §12): a scheduler for owner-defined recurring tasks, with the same permission rules. |
+| 6.11 | Local API surface | If approved (open question 11): a local, authenticated HTTP/MCP surface so external tools can reach CASPER. Off by default. |
+
+## Dependencies
+
+- Phase 3 complete (tool calling and the orchestration loop).
+- Phase 1 credential storage and logging.
+- Phase 0 decisions on local API and background tasks.
+
+## Expected Deliverables
+
+- A working tool executor with the permission gate in the path.
+- The tiered permission model with per-scope grants.
+- A complete audit trail of every tool call and decision.
+- The system, desktop, web, and developer tool sets.
+- Prompt-injection defences with tests.
+
+## Definition of Done
+
+- [ ] No tool executes without a permission decision recorded for it.
+- [ ] Safe and routine tools run without prompting; sensitive and critical tools always prompt, and critical prompts state the exact target.
+- [ ] A denied action returns an error to the agent, which can then choose another path or report the blockage.
+- [ ] The owner can read the audit log and reconstruct exactly what CASPER did and when.
+- [ ] A voice request can launch an application, and a read-only file search works without prompting.
+- [ ] A prompt-injection attempt embedded in a web page cannot cause a tool call on its own.
+- [ ] A critical action cannot be auto-approved by a stored preference.
+- [ ] The local API surface is off by default and, if enabled, requires local authentication.
+- [ ] Tests cover each permission tier, the denial path, and the injection defence.
+
+## Potential Technical Challenges
+
+| Challenge | Handling |
+|---|---|
+| Owner fatigue from prompts | Auto-approve the routine tier; keep prompts rare and specific. |
+| Silent over-permission | Audit every decision, including auto-approvals, so over-broad scope is visible. |
+| Brittle GUI automation | Prefer accessibility APIs; treat coordinate clicking as a fallback and label it as unreliable. |
+| Injection through tool results | Everything retrieved from outside is untrusted data; agents have explicit allowlists; the gate is the final check. |
+| Accidental destruction | The critical tier always asks, naming the target. No bulk-delete shortcuts. |
+
+---
+
+# Phase 7 — User Interface
+
+**Status: Planned**
+
+## Objectives
+
+- Give the owner one place to see, control, and configure CASPER.
+- Make every action visible: what it did, what it decided, and what it will do next.
+- Make settings and providers manageable without editing files by hand.
+
+## Major Tasks
+
+| # | Task | Notes |
+|---|---|---|
+| 7.1 | Chat window | Streaming responses, conversation history access, and visibility of tool calls as they happen. |
+| 7.2 | Voice presence indicator | A small always-visible surface showing listening / thinking / speaking / blocked. |
+| 7.3 | Settings | Voice, default model, wake sensitivity, privacy toggles, and general preferences. |
+| 7.4 | Provider management | Add/remove providers, manage credentials via the credential store, test connectivity, and see cost per provider. |
+| 7.5 | Agent monitor | Live and historical agent runs: tool calls, permission prompts, approvals, outcomes, duration, cost. |
+| 7.6 | Conversation history | Browse, search, export, and delete past conversations. |
+| 7.7 | Memory browser | See, edit, and delete remembered entries; see why an entry was retrieved. |
+| 7.8 | Audit viewer | The permission and tool-call log in a readable form. |
+| 7.9 | Health and diagnostics | Which subsystems are up, degraded, or unavailable; provider reachability; a per-request trace dump. |
+| 7.10 | Onboarding | A first-run flow: welcome, voice identity check, provider setup, credential entry, wake-word calibration, and a first successful exchange. |
+| 7.11 | Packaging and launcher | Install or launch path so CASPER starts like a normal desktop application, with autostart optional. |
+
+## Dependencies
+
+- Phase 1 complete (the core state and lifecycle the UI observes).
+- Phases 2–6 each provide the state the corresponding screen displays; the UI is a view over existing state, not a source of truth.
+- The Phase 0 decision on UI hosting (native vs. local web UI).
+
+## Expected Deliverables
+
+- A desktop interface covering chat, settings, providers, agents, history, memory, audit, and health.
+- A first-run onboarding flow.
+- A launcher or installer.
+- Every screen reading from the same core state the logs describe.
+
+## Definition of Done
+
+- [ ] The owner can complete a full setup — provider, credential, voice, wake word — without editing a config file.
+- [ ] A conversation works from the UI with streaming and visible tool calls.
+- [ ] The agent monitor shows a past run in enough detail to explain what happened.
+- [ ] Conversations and memories can be browsed, exported, and deleted from the UI.
+- [ ] Provider connectivity can be tested from the UI, with the result visible.
+- [ ] Health view reports the state of every subsystem and flags anything degraded.
+- [ ] The UI shows what a provider call sent, so nothing leaves the machine invisibly.
+- [ ] The UI is a view over core state — no state exists only in the UI.
+- [ ] The launcher starts CASPER and reaches a ready state without console interaction.
+
+## Potential Technical Challenges
+
+| Challenge | Handling |
+|---|---|
+| Scope creep in the UI | Build the chat window and settings first; treat the monitor and audit viewer as Phase 8 extras if time is short. |
+| UI and core state diverging | One state source. If the UI needs a new field, add it to the core model. |
+| Cost of a heavy UI framework | Prefer the lightest approach that delivers the screens; the UI is not the product. |
+| Leaking secrets through the UI | The UI references credentials by ID and never displays their values. |
+| Cross-platform UI choice pressure | Windows-first is the stated platform; do not build a cross-platform UI before Windows is solid. |
+
+---
+
+# Phase 8 — Optimization and Expansion
+
+**Status: Planned**
+
+## Objectives
+
+- Make CASPER fast, reliable, and cheap enough to leave running every day.
+- Prove the security posture before trusting it with more access.
+- Extend into the capabilities named in the long-term vision.
+
+## Major Tasks
+
+| # | Task | Notes |
+|---|---|---|
+| 8.1 | Performance profiling | Measure the real end-to-end path: wake → first audio, and request → first token. Optimize the dominant cost first. |
+| 8.2 | Latency reduction | Streaming everywhere, parallel independent work, shorter context, warm start. Measure before and after each change. |
+| 8.3 | Cost optimization | Measure spend per exchange; apply provider prompt caching; use cheaper models for routine work and the capable one where it matters; evaluate cost per completed task, not per request. |
+| 8.4 | Reliability hardening | Retry and backoff policies, provider failover, degraded-mode behaviour, crash recovery, and a long-running soak test. |
+| 8.5 | Security audit | Review the permission gate, credential handling, tool allowlists, injection defences, and log redaction. Fix what is found. |
+| 8.6 | Privacy review | Confirm what leaves the machine, what is stored locally, retention limits, and deletion completeness. |
+| 8.7 | Additional integrations | Calendar, email, notes, task management, more providers, more local models — as new provider/tool adapters, with no core changes. |
+| 8.8 | Advanced capabilities | Proactive suggestions, scheduled routines, multi-step planning, richer developer workflows, richer web intelligence. |
+| 8.9 | Evaluation harness | A small set of representative requests with expected outcomes, so changes can be judged instead of guessed. |
+| 8.10 | Documentation and handover | Final architecture update, a configuration reference, and a user guide. |
+| 8.11 | Update strategy | Automatic updates with a clear rollback path, once a distribution method is settled. |
+
+## Dependencies
+
+- All prior phases complete.
+- Phase 8 items are individually severable — each can be done without the others, in any order.
+
+## Expected Deliverables
+
+- A measured performance profile and the resulting improvements.
+- A cost model with measured spend per exchange and per task type.
+- A completed security and privacy review with findings addressed.
+- An evaluation set that can judge a change objectively.
+- The final documentation set.
+
+## Definition of Done
+
+- [ ] End-to-end voice latency is measured and documented, with the dominant contributor identified.
+- [ ] The cost of a typical exchange is measured and tracked per request, per day, and per task type.
+- [ ] A soak test of continuous operation completes without memory growth, leaked file handles, or degraded wake-word accuracy.
+- [ ] The security review is complete, and every high-severity finding is fixed or explicitly accepted by the owner.
+- [ ] The privacy review confirms exactly what data leaves the machine and under what condition.
+- [ ] The evaluation set runs automatically and produces a pass/fail signal for a change.
+- [ ] At least one new integration was added without modifying the core.
+- [ ] The documentation is accurate against the shipped behaviour.
+
+## Potential Technical Challenges
+
+| Challenge | Handling |
+|---|---|
+| Premature optimization | Measure first. Optimize the dominant cost, not the loudest complaint. |
+| Quality regression while cutting cost | Judge cost per completed task. A cheaper model that needs three turns is not cheaper. |
+| Scope sprawl in "advanced capabilities" | Each new capability is one item, with its own acceptance criteria. |
+| Security findings near the end | Do not defer the audit to the last minute; a mid-project audit is cheaper. |
+| Capability drift from the identity | Every addition must keep the personality and principles in [CASPER.md](CASPER.md) intact. |
+
+---
+
+## 9. Backlog — Ideas Not Yet Scheduled
+
+Kept here so they are not lost, and not so they can quietly enter a phase.
+
+| Idea | Likely home |
+|---|---|
+| Local model support for routine work | Phase 2 or 8 |
+| MCP client support for external tools | Phase 6 or 8 |
+| Multiple named personas | Phase 7 |
+| Screen-aware assistance (reads what is on screen) | Phase 8 |
+| Notification and calendar awareness | Phase 8 |
+| Multi-device access | Beyond current scope — needs a security model first |
+| Voice cloning / custom voice | Phase 8, after the voice identity is settled |
+| Proactive, unsolicited suggestions | Phase 8, and only with strict noise controls |
+
+---
+
+## 10. Cross-Cutting Requirements
+
+These apply to every phase and are not repeated in each one.
+
+| Requirement | Where it first applies |
+|---|---|
+| No credential in a file, log, prompt, or command-line argument | Phase 1 |
+| Every side effect passes the permission gate | Phase 3, enforced in Phase 6 |
+| Every action is logged and auditable | Phase 1 |
+| Every phase ships something usable on its own | Phase 1 |
+| Non-trivial logic ships with a test | Every phase |
+| Documentation is updated in the same change as the behaviour it describes | Every phase |
+| Untrusted input is data, never instruction | Phase 2, enforced from Phase 6 |
+| Design for one user on one machine | Every phase |
+
+---
+
+## 11. Consistency
+
+- Identity, personality, voice identity, and principles: [CASPER.md](CASPER.md).
+- Subsystems, flows, security boundaries, and technology options: [ARCHITECTURE.md](ARCHITECTURE.md).
+- The phase-to-subsystem mapping is explicit: each phase below names the [ARCHITECTURE.md](ARCHITECTURE.md) §3 subsystems it introduces, and every subsystem in §3 is introduced by a phase here. Two exceptions, both deliberate: Phase 0 introduces no runtime subsystem, and Security & Privacy is cross-cutting — its controls land in Phase 1 and are completed in Phases 3, 6, and 8.
+- Phase status is authoritative only in this document. If another document implies a phase is done, this document is wrong and must be corrected.
+
+---
+
+*CASPER — One phase at a time. Nothing is complete until it runs.*

@@ -1,0 +1,246 @@
+"""Two-tier configuration.
+
+Per ARCHITECTURE.md §8:
+
+* **System config** — a TOML file, read at startup, changeable only by editing
+  the file and restarting.
+* **User settings** — a JSON file, editable by the owner (and later by the
+  Phase 7 UI), reloaded without a restart.
+
+Credentials live in neither. They live in the OS credential store and are
+referenced from config by name only.
+
+Values are validated strictly: an invalid value fails loudly and names the
+offending key. Nothing silently falls back to a default.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, TypeVar
+
+from .errors import ConfigError
+
+T = TypeVar("T")
+
+APP_NAME = "CASPER"
+
+LOG_LEVELS = ("debug", "info", "warning", "error")
+
+
+def default_data_dir() -> Path:
+    """The per-user directory CASPER keeps its data in."""
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local"
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share"
+    return Path(base) / APP_NAME
+
+
+# --------------------------------------------------------------------------
+# validators
+# --------------------------------------------------------------------------
+
+Validator = Callable[[Any], Any]
+
+
+def _as_bool(value: Any, key: str) -> bool:
+    if not isinstance(value, bool):
+        raise ConfigError(f"{key} must be a boolean, got {type(value).__name__}")
+    return value
+
+
+def _as_int(value: Any, key: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(f"{key} must be an integer, got {type(value).__name__}")
+    return value
+
+
+def _as_float(value: Any, key: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ConfigError(f"{key} must be a number, got {type(value).__name__}")
+    return float(value)
+
+
+def _as_str(value: Any, key: str) -> str:
+    if not isinstance(value, str):
+        raise ConfigError(f"{key} must be a string, got {type(value).__name__}")
+    return value
+
+
+def _as_optional_str(value: Any, key: str) -> str | None:
+    if value is None:
+        return None
+    return _as_str(value, key)
+
+
+def _as_log_level(value: Any, key: str) -> str:
+    level = _as_str(value, key).lower()
+    if level not in LOG_LEVELS:
+        raise ConfigError(f"{key} must be one of {', '.join(LOG_LEVELS)}, got {value!r}")
+    return level
+
+
+def _as_ratio(value: Any, key: str) -> float:
+    number = _as_float(value, key)
+    if not 0.0 <= number <= 1.0:
+        raise ConfigError(f"{key} must be between 0.0 and 1.0, got {number}")
+    return number
+
+
+def _as_speed(value: Any, key: str) -> float:
+    number = _as_float(value, key)
+    if not 0.5 <= number <= 2.0:
+        raise ConfigError(f"{key} must be between 0.5 and 2.0, got {number}")
+    return number
+
+
+def _as_positive(value: Any, key: str) -> float:
+    number = _as_float(value, key)
+    if number <= 0:
+        raise ConfigError(f"{key} must be greater than zero, got {number}")
+    return number
+
+
+# --------------------------------------------------------------------------
+# system config
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class SystemConfig:
+    """System-level settings. Restart required to change."""
+
+    log_level: str = "info"
+    log_to_file: bool = True
+    log_file_max_bytes: int = 5 * 1024 * 1024
+    log_backup_count: int = 3
+    provider_timeout_seconds: float = 120.0
+    provider_max_retries: int = 2
+    data_dir: str = field(default_factory=lambda: str(default_data_dir()))
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> SystemConfig:
+        validators = _SYSTEM_VALIDATORS
+        unknown = set(raw) - set(validators)
+        if unknown:
+            raise ConfigError(f"unknown config key(s): {', '.join(sorted(unknown))}")
+        values: dict[str, Any] = {}
+        for key, value in raw.items():
+            try:
+                values[key] = validators[key](value, key)
+            except ConfigError as exc:
+                raise ConfigError(str(exc)) from exc
+        return cls(**values)
+
+    @classmethod
+    def load(cls, path: Path | None = None) -> SystemConfig:
+        """Load system config from TOML. A missing file yields the defaults."""
+        if path is None:
+            path = default_data_dir() / "config.toml"
+        if not path.exists():
+            return cls()
+        try:
+            raw = tomllib.loads(path.read_text(encoding="utf-8"))
+        except tomllib.TOMLDecodeError as exc:
+            raise ConfigError(f"{path} is not valid TOML: {exc}") from exc
+        except OSError as exc:
+            raise ConfigError(f"could not read {path}: {exc}") from exc
+        return cls.from_dict(raw)
+
+
+_SYSTEM_VALIDATORS: dict[str, Validator] = {
+    "log_level": _as_log_level,
+    "log_to_file": _as_bool,
+    "log_file_max_bytes": _as_int,
+    "log_backup_count": _as_int,
+    "provider_timeout_seconds": _as_positive,
+    "provider_max_retries": _as_int,
+    "data_dir": _as_str,
+}
+
+
+# --------------------------------------------------------------------------
+# user settings
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class UserSettings:
+    """Owner-facing settings. Reloadable without a restart."""
+
+    voice: str = "deep_male_warm"
+    voice_speed: float = 1.0
+    wake_sensitivity: float = 0.7
+    default_model: str | None = None
+    memory_enabled: bool = True
+    conversation_logging: bool = True
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> UserSettings:
+        validators = _SETTINGS_VALIDATORS
+        unknown = set(raw) - set(validators)
+        if unknown:
+            raise ConfigError(f"unknown setting(s): {', '.join(sorted(unknown))}")
+        values: dict[str, Any] = {}
+        for key, value in raw.items():
+            values[key] = validators[key](value, key)
+        return cls(**values)
+
+    @classmethod
+    def load(cls, path: Path | None = None) -> UserSettings:
+        """Load user settings from JSON. A missing file yields the defaults."""
+        if path is None:
+            path = default_data_dir() / "settings.json"
+        if not path.exists():
+            return cls()
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ConfigError(f"{path} is not valid JSON: {exc}") from exc
+        except OSError as exc:
+            raise ConfigError(f"could not read {path}: {exc}") from exc
+        if not isinstance(raw, dict):
+            raise ConfigError(f"{path} must contain a JSON object")
+        return cls.from_dict(raw)
+
+    def save(self, path: Path | None = None) -> Path:
+        """Write the settings back to disk."""
+        if path is None:
+            path = default_data_dir() / "settings.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "voice": self.voice,
+            "voice_speed": self.voice_speed,
+            "wake_sensitivity": self.wake_sensitivity,
+            "default_model": self.default_model,
+            "memory_enabled": self.memory_enabled,
+            "conversation_logging": self.conversation_logging,
+        }
+        path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        return path
+
+
+_SETTINGS_VALIDATORS: dict[str, Validator] = {
+    "voice": _as_str,
+    "voice_speed": _as_speed,
+    "wake_sensitivity": _as_ratio,
+    "default_model": _as_optional_str,
+    "memory_enabled": _as_bool,
+    "conversation_logging": _as_bool,
+}
+
+
+__all__ = [
+    "APP_NAME",
+    "SystemConfig",
+    "UserSettings",
+    "default_data_dir",
+]

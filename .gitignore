@@ -1,0 +1,35 @@
+# Secrets and credentials — never commit these.
+.env
+.env.*
+*.env
+*.pem
+*.key
+credentials.json
+secrets.json
+*.bak
+
+# Local CASPER data: logs, settings, conversations, memory.
+data/
+logs/
+*.log
+casper.log*
+settings.json
+config.toml
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

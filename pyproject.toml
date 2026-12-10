@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "casper"
+version = "0.1.0"
+description = "CASPER — a personal AI ecosystem"
+requires-python = ">=3.12"
+
+dependencies = [
+    # Credential storage in the OS credential manager.
+    "keyring>=25",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+]
+
+[project.scripts]
+casper = "casper.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["casper*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
