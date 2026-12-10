@@ -1,6 +1,8 @@
 # CASPER — Development Roadmap
 
 > Phased plan for building CASPER. Companion to [CASPER.md](CASPER.md) (identity and principles) and [ARCHITECTURE.md](ARCHITECTURE.md) (target architecture).
+>
+> The phases describe the destination. **§2 defines the MVP** — the first version that is genuinely useful on its own, and the cut that actually gets built first.
 
 ---
 
@@ -41,6 +43,10 @@ No calendar estimates are given. A solo developer working part-time should expec
 | Phase 7 — User Interface | Planned |
 | Phase 8 — Optimization and Expansion | Planned |
 
+**The MVP (§2) is the near-term target.** Phases 2, 4, 6 and 7 are each entered
+as a thin slice rather than being completed in full. See §2 for scope, acceptance
+criteria and effort.
+
 ---
 
 ## 1. Phase Dependency Map
@@ -59,6 +65,140 @@ flowchart LR
     P6 --> P8[Phase 8<br/>Optimization and Expansion]
     P7 --> P8
 ```
+
+---
+
+## 2. Minimum Viable Version — "Casper Speaks"
+
+The phases describe the destination. The MVP is the first version that is
+**genuinely useful on its own**: a real assistant that answers, remembers, looks
+things up, and shows you what it did — without a microphone, without touching
+your files, and without a single unapproved side effect.
+
+### 2.1 Why a vertical slice, not a phase
+
+Building each phase to completion before starting the next is the usual failure
+mode of phase-ordered delivery: you finish a beautiful infrastructure layer with
+nothing to show for it, and you learn whether the design actually works only at
+the very end. The MVP deliberately cuts *across* phases instead.
+
+| | Phase-ordered | MVP slice |
+|---|---|---|
+| Shape | Finish Phase 2, then 3, then 4 | Do the smallest useful thing from each |
+| First useful result | Late — after the last phase it touches | Early — after the slice completes |
+| Feedback on the design | Deferred | Immediate |
+| Risk | Discovering the design is wrong with no working system to fall back on | A working system to evolve |
+
+The MVP therefore pulls from four phases and leaves the rest untouched:
+
+```mermaid
+flowchart LR
+    subgraph MVP["MVP — Casper Speaks"]
+        P2[Phase 2<br/>AI Intelligence<br/>— reduced]
+        P4[Phase 4<br/>Memory<br/>— reduced]
+        P6[Phase 6<br/>Automation<br/>— reduced]
+        P7[Phase 7<br/>User Interface<br/>— reduced]
+    end
+    P5[Phase 5<br/>Voice] -. deferred .-> MVP
+    P8[Phase 8<br/>Optimization] -. deferred .-> MVP
+```
+
+### 2.2 What the MVP contains
+
+| Capability | MVP scope | Phase it comes from | Cut from full scope |
+|---|---|---|---|
+| **AI conversation** | One real provider, real streaming, real conversation context | Phase 2 | No multi-provider routing, no fallback chain, no local models |
+| **Model selection** | A configurable default model, chosen in settings | Phase 2 | No automatic routing by task type |
+| **System prompt** | The personality and behavioural rules from [CASPER.md](CASPER.md) §5–§6 | Phase 2 | — |
+| **Conversation memory** | The current conversation persists across restarts | Phase 4 | No long-term memory, no retrieval, no extraction |
+| **Web search** | One read-only tool: search the web, answer with sources | Phase 6 | No desktop, filesystem, shell or Git tools |
+| **Permission gate** | The full tiered model, with only the safe tier populated | Phase 6 | No sensitive or critical tools exist yet — the gate is proven, not exercised |
+| **Minimal desktop window** | A chat window and a settings view | Phase 7 | No agent monitor, audit viewer, memory browser or onboarding |
+| **Observability** | Correlation IDs and per-request logs, as built in Phase 1 | Phase 1 | — |
+
+### 2.3 What the MVP explicitly does not contain
+
+Not because they are wrong, but because they are not needed for the MVP to be
+genuinely useful, and each one costs meaningful time:
+
+- **No voice.** No wake word, no speech recognition, no text-to-speech. This is
+  the single largest omission, and the one that most changes the feel of the
+  product. Voice arrives in Phase 5.
+- **No long-term memory.** CASPER remembers the conversation, not you.
+- **No automation of your machine.** No file access, no app launching, no shell,
+  no Git. Search is the only tool, and it cannot change anything.
+- **No agent ecosystem.** One assistant, not a fleet of specialists.
+- **No provider switching.** One provider, selected in settings.
+- **No automatic model routing.** One model for everything.
+- **No background or scheduled tasks.** CASPER runs when you start it.
+
+### 2.4 MVP acceptance criteria
+
+The MVP is done when **all** of the following are true and verified:
+
+1. CASPER starts and reaches a ready state with a valid provider credential.
+2. A typed question receives a streamed, context-aware answer.
+3. The answer carries the personality defined in [CASPER.md](CASPER.md) — calm,
+   concise, and honest about uncertainty.
+4. A web-search question returns an answer with the sources it used.
+5. A conversation survives an application restart and can be resumed.
+6. The provider credential is read from the OS credential store and appears in
+   no file, log, or command-line argument.
+7. Every request is traceable end to end through its correlation ID.
+8. The chat window shows the request, the streamed answer, and the tool calls
+   that were made.
+9. The settings view lets the owner change the model and the voice preset
+   placeholder without editing a file.
+10. The permission gate is exercised by a test proving that no tool can execute
+    without a recorded decision.
+11. The whole MVP runs from a single command on a clean checkout.
+12. The documentation matches the shipped behaviour.
+
+### 2.5 MVP effort estimate
+
+Roughly **the first three to four weeks** of focused solo work on top of the
+completed Phase 1 — not three to four weeks per phase. The MVP is mostly
+*thin slices* of existing phase plans, not new design work:
+
+| MVP slice | Source phase | Share of that phase's work |
+|---|---|---|
+| Provider + conversation | Phase 2 | ~50% (routing and fallback deferred) |
+| Persistence | Phase 4 | ~25% (no retrieval or extraction) |
+| Search tool + gate | Phase 6 | ~20% (one tool, no desktop automation) |
+| Chat window + settings | Phase 7 | ~30% (no monitor, audit or onboarding) |
+
+Treat this as an ordering of magnitude, not a promise. Phase 2's provider work
+is the slice most likely to overrun, because it involves real API shapes rather
+than local code.
+
+### 2.6 After the MVP
+
+The MVP is a working system, not a finished product. It is the safe base from
+which to continue in phase order:
+
+- **Phase 3** — the agent ecosystem, now on a foundation that has been exercised.
+- **Phase 4** (complete) — long-term memory and retrieval.
+- **Phase 5** — voice, which changes the product's character the most.
+- **Phase 6** (complete) — desktop and system automation, with the sensitive and
+  critical permission tiers finally populated by real tools.
+- **Phase 7** (complete) — the remaining interface surfaces.
+- **Phase 8** — optimization, hardening and expansion.
+
+### 2.7 Risks this MVP does not retire
+
+Naming them now, so they are not a surprise later:
+
+- **Voice changes the interaction model.** A text assistant and a voice assistant
+  have different latency, turn-taking and error-recovery needs. The MVP
+  validates the intelligence layer, not the voice experience.
+- **Automation changes the risk profile.** The MVP's only tool is read-only and
+  harmless. The first file-writing or shell-running tool is a different
+  proposition, and the permission tiers have not yet been tested against a real
+  destructive action.
+- **Long-term memory changes the failure modes.** Retrieval that surfaces the
+  wrong memory is worse than no memory at all.
+- **The provider boundary is one provider deep.** It is contract-tested, not
+  proven against a second implementation.
 
 ---
 
@@ -667,6 +807,7 @@ These apply to every phase and are not repeated in each one.
 - Identity, personality, voice identity, and principles: [CASPER.md](CASPER.md).
 - Subsystems, flows, security boundaries, and technology options: [ARCHITECTURE.md](ARCHITECTURE.md).
 - The phase-to-subsystem mapping is explicit: each phase below names the [ARCHITECTURE.md](ARCHITECTURE.md) §3 subsystems it introduces, and every subsystem in §3 is introduced by a phase here. Two exceptions, both deliberate: Phase 0 introduces no runtime subsystem, and Security & Privacy is cross-cutting — its controls land in Phase 1 and are completed in Phases 3, 6, and 8.
+- The MVP in §2 is a **cut across** phases 2, 4, 6 and 7. It does not replace them, and it does not mark any part of them complete — the phase checklists remain authoritative for their own scope.
 - Phase status is authoritative only in this document. If another document implies a phase is done, this document is wrong and must be corrected.
 
 ---

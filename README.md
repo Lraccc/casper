@@ -15,10 +15,18 @@ is tested; there is no AI model, no voice, and no automation yet.
 |---|---|
 | [CASPER.md](CASPER.md) | Identity, personality, voice identity, principles |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Technical blueprint — 19 subsystems, data flows, security boundaries, technology options |
-| [ROADMAP.md](ROADMAP.md) | Nine-phase development plan with per-phase definition of done |
+| [ROADMAP.md](ROADMAP.md) | Nine-phase development plan, per-phase definition of done, and the MVP definition in §2 |
 
 Read `CASPER.md` first. It is the project's identity, and the other two are
 consistent with it.
+
+### The MVP
+
+[ROADMAP.md](ROADMAP.md) §2 defines the first version that is genuinely useful
+on its own: a real assistant that answers, remembers the conversation, searches
+the web with sources, and shows you what it did — with no voice and no access
+to your files. It is a vertical slice across phases 2, 4, 6 and 7 rather than
+finishing any one phase first.
 
 ## Getting started
 
