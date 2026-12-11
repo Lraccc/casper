@@ -13,7 +13,7 @@
 | **Assumption** | A working premise used for planning. May be wrong; verify before building on it. |
 | **Open question** | Requires the owner's approval or a decision. Listed in §12. |
 
-No technology stack has been finalized. §10 presents candidates with advantages and disadvantages; the corresponding parts of §1–§11 stay stack-neutral on purpose.
+The core stack is decided — see §0.1 (D1–D12, D7a). §10 presents the candidates that were evaluated, with the recommendation recorded for each; the parts of §1–§11 that depend on an option still undecided (§12) stay stack-neutral on purpose.
 
 ### 0.1 Decisions Taken
 
@@ -26,7 +26,18 @@ No technology stack has been finalized. §10 presents candidates with advantages
 | **D5 — Concurrency model** | `asyncio` throughout, with a synchronous bridge at the edges (audio devices, credential store, filesystem) | Every later subsystem is I/O-bound and streaming. Subsystems must not block the event loop. | 2026-12-11 |
 | **D6 — Configuration format** | TOML for system config, JSON for user settings | `tomllib` is in the standard library; JSON is trivially editable by hand and by the Phase 7 UI. | 2026-12-11 |
 | **D7 — Credential storage** | OS credential store via `keyring`; never a file, log, or argument | The one non-negotiable trust boundary. Verified against Windows Credential Manager. | 2026-12-11 |
+| **D7a — OmniRoute credential store** | A dedicated read-only store that reads OmniRoute's own keychain entry directly, instead of copying it into CASPER's store | `keyring` cannot read the entry: OmniRoute writes it under the target `service/account` as UTF-8, and `keyring` looks it up under another name and decodes UTF-16, corrupting it silently. Reading it in place keeps a single copy of the secret and lets OmniRoute's own rotation take effect. | 2026-12-11 |
 | **D8 — Test framework** | `pytest` with `pytest-asyncio` | Standard for Python; async support is required by the lifecycle tests. | 2026-12-11 |
+| **D9 — v1 AI provider** | One provider-agnostic adapter over the OpenAI-compatible chat API (standard `openai` Python SDK, async client) | Base URL, model name and API key all come from config; the key lives in the OS credential store. The adapter is thin, so a paid provider is a config change, not a code change. | 2026-12-11 |
+| **D10 — v1 provider endpoint and model** | Free models through the owner's local OmniRoute gateway at `http://127.0.0.1:20128/v1` | Model names are provider-prefixed (`provider/model`) because bare names are ambiguous in OmniRoute. The exact model is chosen by the owner in config. | 2026-12-11 |
+| **D11 — v1 provider count and fallback** | One provider, no fallback chain | A second adapter and a cross-vendor fallback chain are deferred. The fallback chain returns when a paid provider is added. | 2026-12-11 |
+| **D12 — Local models** | Not at launch | The provider contract keeps a local adapter possible later. Revisit in Phase 4 alongside the memory store. | 2026-12-11 |
+
+**Rationale for D9–D12 in full.** The v1 provider is deliberately not a first-party vendor SDK. The owner runs a local gateway that speaks the OpenAI-compatible chat API, and building against that standard interface means the vendor is a configuration value rather than an architectural commitment: pointing CASPER at a paid provider later means changing the base URL, the model name and the credential, and nothing else. That satisfies ARCHITECTURE.md §3.2's requirement that adding a provider must not require changes anywhere above the provider boundary — and it satisfies it in the strongest available form, where adding a provider requires no code at all.
+
+The cost of that choice is that provider-specific capabilities are unavailable. The v1 adapter therefore assumes **no built-in web search tool**: the MVP's search slice is a separate tool with its own permission class, to be decided in Phase 6, rather than a server-side tool the model calls directly. The adapter compensates with request timeouts and a small retry with backoff, because free models are slow (20–40s per call) and sometimes fail mid-response — see the known risks below.
+
+**Known risk — free-model latency and reliability.** The v1 provider is free and therefore not a paid SLA: 20–40s per call, occasional server errors mid-response, and model quality that varies by route. Two consequences follow. First, the request timeout must be generous, and the UI must show a thinking state rather than appearing hung — CASPER.md's "never hangs silently" applies with full force here. Second, an answer from a free model may be worse than a frontier model's, and the owner must be able to tell *which* model produced an answer; the per-request model and latency recording in Phase 2 (2.11) is therefore a requirement, not a nicety. This risk is not retired by the MVP and is revisited when a paid provider is added.
 
 **Rationale for D1 in full.** The two forces in tension were AI ecosystem depth (Python's advantage) and Windows desktop integration (C#/WinRT's advantage). Python was chosen because the desktop-automation phase is the smaller risk: accessibility APIs are reachable from Python through `pywin32` and `uiautomation`, whereas the AI-provider and voice layers have no comparable Python equivalent. If Phase 6 reveals that desktop automation cannot be done reliably from Python, the decision is revisited there rather than now.
 
@@ -123,6 +134,7 @@ flowchart TB
 | Central Intelligence | Conversation Engine, Tool Executor (via requests), Logging | Model providers directly |
 | Model Router | AI providers, Logging, Conversation Engine (results only) | Memory, Tools, OS |
 | Conversation Engine | Model Router, Conversation Manager, Agent Registry | OS, providers |
+| Conversation Engine (current) | The `Provider` abstraction, and nothing else | Vendor SDKs, config, terminal |
 | Agent Orchestrator | Agent Registry, Tool Executor, Conversation Manager, Model Router | OS directly |
 | Tool Executor | OS, Permissions, Logging | Model providers, Memory |
 | Memory (short/long term) | Conversation Manager, Logging | Model providers, OS |
@@ -161,7 +173,17 @@ Each provider adapter owns its SDK, its error taxonomy, and its retry policy. It
 
 **Requirement.** Adding a provider must not require changes anywhere above the provider boundary.
 
-**Reference (for cost planning, not a decision):** Anthropic's current lineup is `claude-opus-5-5` ($4/$20 per MTok), `claude-sonnet-5-5` ($2/$10), `claude-haiku-5-5` ($0.10/$0.50), and `claude-fable-5-2` ($8/$40); cache reads are billed at a fraction of input price. Other providers will differ — the router must read cost from provider metadata, never hardcode it.
+**v1 implementation (D9–D11).** The v1 adapter is a thin client over the OpenAI-compatible chat API, using the standard `openai` Python SDK with its async client. It reads its base URL, model name and credential name from configuration; it hardcodes none of them. The API key is fetched from the OS credential store at call time and never appears in a file, a log, a prompt or a command-line argument.
+
+The adapter owns a request timeout and a small retry with backoff. This is not belt-and-braces: the v1 provider is free (D10), free models are slow, and they sometimes return a server error mid-response. The retry is bounded, and it only covers failures that happened *before* any text was produced: once a delta has been yielded, a failure is reported rather than retried, so a partial answer is never duplicated. A failed call surfaces as the common taxonomy — `AuthError`, `RateLimited`, `ProviderTimeoutError`, `RefusedError`, `UnavailableError` — so the layer above is identical whether the adapter is talking to the local gateway or to a paid vendor later. The mapping is by SDK exception type, or by the structured error `type` an OpenAI-compatible error document carries — never by matching message text.
+
+A gateway may also answer HTTP 200 and deliver the failure *inside* the response stream, as an error frame rather than a status code. Such a failure carries no HTTP status, only the error document, so the adapter classifies it by that document's `type` field (`rate_limit_error`, `authentication_error`, …). This is the same structured signal the status code carries, not a message-text match.
+
+The adapter reports only what it can rely on: the compatible surface guarantees streaming, but it does not promise tool support or vision, so `capabilities()` does not claim them. Model listings carry no cost metadata either — the compatible interface reports model ids and nothing else, so `ModelInfo.cost` stays `None` and the router cannot invent a price.
+
+**Assumption.** The OpenAI-compatible chat API surface is stable enough to build against. It is used as the interchange format precisely so the vendor stays a config value; if a target provider's compatible endpoint diverges in a way that matters, that provider gets its own adapter rather than a fork of the shared one.
+
+**Reference (for cost planning, not a decision):** Anthropic's current lineup is `claude-opus-5-5` ($4/$20 per MTok), `claude-sonnet-5-5` ($2/$10), `claude-haiku-5-5` ($0.10/$0.50), and `claude-fable-5-2` ($8/$40); cache reads are billed at a fraction of input price. Other providers will differ — the router must read cost from provider metadata, never hardcode it. The v1 provider is free, so v1 cost is latency rather than money; cost tracking (2.11) exists for the paid provider that comes later.
 
 ### 3.3 Model Routing
 
@@ -192,6 +214,28 @@ Selection signals, in priority order:
 6. Records the exchange in the Conversation Manager.
 
 It holds no provider-specific logic and no OS access. That is what makes it testable without a microphone, a network, or a model.
+
+### 3.4a Conversation Engine
+
+**Responsibility.** Hold the state of one conversation: what was said, in what order, and what to send the model next.
+
+The engine sits between the interaction layer (the CLI today; the UI and voice later) and the provider boundary. It depends on the `Provider` abstraction and on nothing else — no vendor SDK, no configuration, no terminal. That is what keeps it testable with a mock provider, and what lets a second provider be added without touching it.
+
+**Message lifecycle.** One turn is one user message and one assistant answer.
+
+1. The engine assembles the request: the system prompt, then the history so far, then the new user message.
+2. It calls the provider and streams the answer's text deltas to the caller as they arrive.
+3. When the stream ends, the user message and the complete answer are committed to the history **together**.
+
+**State rules.** These are the whole of the correctness argument:
+
+- The system prompt is prepended to every request and is *not* part of the history. It is a standing instruction, not something said in the conversation.
+- A turn is committed only after the provider's stream runs to completion. A failed, interrupted or empty turn commits nothing: the history never holds a question without its answer, and never holds half an answer.
+- A failed turn therefore leaves the conversation exactly as it was, and the next turn still sees a consistent context.
+
+**System prompt.** CASPER's identity — the traits, the behavioural rules, and an honest statement of what it can currently do — is a separate artefact (`casper/conversation/prompt.py`), not part of the adapter and not part of the CLI. Its closing paragraph names the capabilities that exist, so it must change when CASPER gains one: a stale paragraph becomes a false claim to the model.
+
+**Current scope.** The engine holds one conversation, in memory, for the lifetime of the process. The Conversation Manager (§3.7) — persistence, trimming, and multiple concurrent conversations — is not implemented yet.
 
 ### 3.5 Specialized AI Agents
 
@@ -343,6 +387,10 @@ Proposed content types:
 - Provider API keys are stored in the OS credential store (Windows Credential Manager), never in a config file, never in a log, never in a repository.
 - CASPER runs as the logged-in user. It does not elevate privileges by default; elevation, if ever needed, is an explicit, separately-approved scope.
 
+**Credential stores.** CASPER's default store is `keyring` (D7). A second, read-only store reads a credential that another tool already owns: `OmniRouteCredentialStore` reads the context credential OmniRoute's CLI keeps in the same Windows Credential Manager. It exists because `keyring` cannot read that entry — OmniRoute writes it with `keytar`, whose Win32 backend stores the value under the target name `service/account` as raw UTF-8 bytes, while `keyring` looks the target up under a different name and decodes the blob as UTF-16, which silently corrupts the value. The store therefore reads the credential manager directly under the exact target name, decodes UTF-8, and extracts the API key from the JSON document OmniRoute stored. It never writes, never deletes, and never copies the credential into another store, so a key OmniRoute rotates is picked up on the next read.
+
+**Which store is used.** The credential name in config selects the store: the name `omniroute` uses the OmniRoute store, every other name uses the default `keyring` store. The choice is a config value, not a code change.
+
 **Permission model.** Each tool declares a scope. Scopes are grouped into tiers:
 
 | Tier | Examples | Behaviour |
@@ -491,6 +539,8 @@ flowchart LR
 8. Output layer: TTS for voice, chat window for text.
 9. Throughout, logging and audit capture the correlated trace.
 
+**Implemented today (Phase 2, conversation slice).** Steps 3–6 and the in-memory part of step 7 are implemented for the text path: the CLI hands the text to the Conversation Engine, which assembles system prompt + history + the new message, streams the answer from the provider, and commits the turn only if the stream completes. Central Intelligence classification, the Model Router, the Conversation Manager's persistence and trimming, and the voice path are not implemented yet — the CLI calls the engine directly, which is the seam the Central Intelligence will later occupy.
+
 ### 5.1 Agent execution lifecycle
 
 ```mermaid
@@ -564,8 +614,9 @@ flowchart TB
 
 | Failure | Response |
 |---|---|
-| **Provider rate-limited** | Router moves to the next candidate model; the user is told if quality changed. |
-| **Provider unavailable** | Same fallback chain; if all fail, report plainly and offer to retry. |
+| **Provider rate-limited** | In v1 there is no fallback chain (D11), so the adapter's bounded retry with backoff absorbs transient limits; if it still fails, report plainly and offer to retry. When a second provider exists, the router moves to the next candidate model and the user is told if quality changed. |
+| **Provider unavailable** | The adapter's bounded retry with backoff absorbs a transient failure; if it still fails, report plainly and offer to retry. With a fallback chain configured, the router tries the next candidate first. |
+| **Provider call times out** | Free models are slow (D9–D10, known risk). The adapter retries within its timeout budget, then reports the timeout with the elapsed time and the next step. The UI must show a thinking state — never an apparent hang. |
 | **Model refuses** | Report the refusal as the answer. Never silently reroute. |
 | **STT fails / low confidence** | Say so and ask the user to repeat or type. |
 | **TTS fails** | Fall back to text output; the response is still delivered. |
@@ -585,7 +636,9 @@ Two tiers, deliberately separate:
 | Tier | Contents | Example |
 |---|---|---|
 | **User settings** (editable in the UI) | Voice selection and speed, default model, wake-word sensitivity, UI preferences, privacy toggles | `voice = "deep_male_warm"`, `wake_sensitivity = 0.7` |
-| **System config** (file, restart to apply) | Provider endpoints, log level, memory paths, tool allowlists | `log_level = "info"` |
+| **System config** (file, restart to apply) | Provider endpoints, model names, log level, memory paths, tool allowlists | `log_level = "info"` |
+
+**Provider configuration (D9–D10).** The v1 provider's base URL, model name and credential name are all configuration values, read at startup and never hardcoded in the adapter. The base URL and model belong in the system config; the credential is referenced by name only, and the secret itself is fetched from the OS credential store at call time. Changing provider is a configuration change, not a code change.
 
 **Rules.** Credentials are never in either tier — they live in the OS credential store and are referenced by ID. Configuration is validated at startup, and an invalid value fails loudly rather than falling back to a silent default.
 
@@ -601,7 +654,7 @@ Minimum viable diagnostics (recommended for Phase 1): structured logs with corre
 
 ## 10. Technology Options
 
-**None of the following is decided.** Each table states the candidate, what it is good at, and what it costs. Decisions should follow the Phase 0 evaluation in [ROADMAP.md](ROADMAP.md).
+**The decided options are recorded in §0.1 (D1–D12, D7a); the rest are still open.** Each table states the candidate, what it is good at, what it costs, and — where a decision has been taken — the recommendation that was approved. Remaining decisions follow the Phase 0 evaluation in [ROADMAP.md](ROADMAP.md).
 
 ### 10.1 Core language and runtime
 
@@ -625,6 +678,8 @@ Minimum viable diagnostics (recommended for Phase 1): structured logs with corre
 
 **Recommendation (subject to approval).** Official SDKs per provider behind a thin internal adapter. This preserves provider-specific capabilities (for example Anthropic's prompt caching, streaming tool-use input, and server-side web tools) that a compatibility shim would discard.
 
+**Decision (D9).** The OpenAI-compatible chat API, via the standard `openai` Python SDK with its async client. This is the compatibility-shim option that the recommendation above argued against, chosen deliberately for a different reason: the owner's local gateway already speaks it, and building against the standard interface makes the vendor a configuration value rather than an architectural commitment. The cost is the loss of provider-specific capabilities — which is why v1 assumes no built-in web search tool (§3.2, D9).
+
 ### 10.3 Model execution
 
 | Option | Advantages | Disadvantages |
@@ -634,6 +689,8 @@ Minimum viable diagnostics (recommended for Phase 1): structured logs with corre
 | **Hybrid** | Local for routine/fast/private work, hosted for hard reasoning | More routing complexity and two failure modes |
 
 **Recommendation.** Hybrid, with local models optional and off by default — the router's provider-policy filter (§3.3) already models this.
+
+**Decision (D12).** Not at launch. The v1 provider runs free models reached through the local gateway (D10); these are hosted models fronted by a local process, not models running on this machine. A genuinely on-device adapter waits until Phase 4, where it can be evaluated against a real memory store on hardware that is known rather than assumed.
 
 ### 10.4 Wake-word detection
 
@@ -710,7 +767,7 @@ Where the system is designed to grow, without restructuring:
 
 | Extension | How it plugs in |
 |---|---|
-| **New AI provider** | Implement the provider contract; register it. Nothing above the boundary changes. |
+| **New AI provider** | Implement the provider contract; register it. Nothing above the boundary changes. In v1 a provider that speaks the same OpenAI-compatible interface needs no new code at all — base URL, model name and credential in config (D9). |
 | **New model** | Add to provider metadata; the router picks it up. |
 | **New agent** | New declarative bundle. No code in the orchestrator. |
 | **New tool** | Declare name, schema, risk class, scope; implement; register. The permission gate picks it up automatically. |
@@ -726,8 +783,8 @@ Where the system is designed to grow, without restructuring:
 |---|---|---|---|
 | 1 | Primary implementation language and runtime (see §10.1) | Everything downstream | **Resolved — D1, Python 3.12+** |
 | 2 | Core-vs-hybrid process structure, and how the UI is hosted | Phases 1, 7 | **Partly resolved — D4, single process for now; UI hosting still open** |
-| 3 | Which AI providers to support in v1, and the model-routing policy | Phase 2 | Open |
-| 4 | Local models: include at launch, or later? | Phases 2, 4 | Open |
+| 3 | Which AI providers to support in v1, and the model-routing policy | Phase 2 | **Resolved — D9–D11: one provider-agnostic adapter over the OpenAI-compatible chat API, pointed at the local OmniRoute gateway with free models; no fallback chain in v1.** |
+| 4 | Local models: include at launch, or later? | Phases 2, 4 | **Resolved — D12: not at launch; revisit in Phase 4 alongside the memory store.** |
 | 5 | Memory store: SQLite only, or SQLite + semantic search from the start? | Phase 4 | Open |
 | 6 | TTS approach (local vs cloud) and the specific voice satisfying the identity | Phase 5 | Open |
 | 7 | Wake-word engine and its licensing terms | Phase 5 | Open |
@@ -750,4 +807,4 @@ Where the system is designed to grow, without restructuring:
 
 ---
 
-*CASPER — Architecture blueprint. Design intent only; no implementation exists yet.*
+*CASPER — Architecture blueprint. Design intent; the Phase 1 core runtime is implemented and tested.*

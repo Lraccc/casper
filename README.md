@@ -6,8 +6,9 @@ CASPER is not a chatbot with a microphone bolted on. It is meant to become a
 persistent, always-available layer over the owner's machine: something that
 hears, understands, remembers, and acts with permission.
 
-**Status: early.** The project is at Phase 1 of 9. The core runtime exists and
-is tested; there is no AI model, no voice, and no automation yet.
+**Status: early.** The project is at Phase 2 of 9. The core runtime, the
+provider adapter and the conversation engine exist and are tested; there is no
+conversation memory, no voice, and no automation yet.
 
 ## Documents
 
@@ -44,7 +45,7 @@ Run it:
 ```bash
 casper --status                 # health report
 casper "what is my name"        # send a request
-casper                          # interactive prompt
+casper                          # interactive session
 ```
 
 Run the tests:
@@ -65,8 +66,84 @@ casper/
     lifecycle.py    core application and subsystem registry
     logging.py      structured logs, correlation IDs, secret redaction
     models.py       core domain types
+  conversation/
+    engine.py       conversation state: context assembly, streaming, history
+    prompt.py       CASPER's identity, as the model sees it
+  providers/
+    base.py         the provider contract
+    openai_compat.py  thin adapter over the OpenAI-compatible chat API
 tests/              one module per core area
 ```
+
+## Provider configuration
+
+The adapter takes its base URL, model name and credential name from the system
+config file, so switching provider is a configuration change and not a code
+change. The API key itself lives in the OS credential store and is read at call
+time.
+
+`%LOCALAPPDATA%\CASPER\config.toml`:
+
+```toml
+provider_base_url = "http://127.0.0.1:20128/v1"
+provider_model = "provider/model"
+provider_credential_name = "omniroute"
+```
+
+With no `provider_model` set, `casper` echoes the request instead of calling a
+provider.
+
+### Credential stores
+
+The credential name selects the store:
+
+- `omniroute` — reads the credential OmniRoute's CLI already keeps in Windows
+  Credential Manager, in place and read-only. OmniRoute writes it under the
+  target `omniroute-cli/omniroute-cli:context:worker` as UTF-8 bytes; CASPER
+  reads that exact entry and extracts the API key from the JSON inside it.
+  Nothing is copied into a second store, so a key OmniRoute rotates is picked
+  up on the next request.
+- any other name — CASPER's own `keyring` store, under the service `CASPER`.
+
+On a machine without OmniRoute's entry, use the `keyring` store and add the
+credential there instead.
+
+## Talking to CASPER
+
+Run `casper` with no arguments for an interactive session:
+
+```
+CASPER AI
+Status: Connected
+Provider: OmniRoute
+Model: auto/coding:free
+
+You: What is React?
+
+CASPER: React is a JavaScript library for building user interfaces...
+
+You: Explain that more simply.
+
+CASPER: Think of React as a toolkit of reusable pieces...
+```
+
+The second question keeps the context of the first. The session commands:
+
+| Command | What it does |
+|---|---|
+| `/help` | list the commands |
+| `/clear` | forget the conversation so far |
+| `/status` | show the provider, model and conversation length |
+| `/exit` | leave CASPER (Ctrl+C does the same) |
+
+A failed request is reported and the session continues — the conversation is
+never left half-written.
+
+**What the session is not.** The context lives in memory for the lifetime of
+the process: it is not saved, and it does not survive a restart. That is Phase
+4's memory work, not this one. CASPER also has no voice, no tools, no web
+access and no access to your files yet — and its system prompt tells the model
+so, rather than letting it imply otherwise.
 
 ## Principles in one line each
 

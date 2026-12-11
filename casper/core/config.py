@@ -125,6 +125,9 @@ class SystemConfig:
     provider_timeout_seconds: float = 120.0
     provider_max_retries: int = 2
     data_dir: str = field(default_factory=lambda: str(default_data_dir()))
+    provider_base_url: str = "http://127.0.0.1:20128/v1"
+    provider_model: str = ""
+    provider_credential_name: str = "omniroute"
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> SystemConfig:
@@ -164,6 +167,9 @@ _SYSTEM_VALIDATORS: dict[str, Validator] = {
     "provider_timeout_seconds": _as_positive,
     "provider_max_retries": _as_int,
     "data_dir": _as_str,
+    "provider_base_url": _as_str,
+    "provider_model": _as_str,
+    "provider_credential_name": _as_str,
 }
 
 

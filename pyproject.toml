@@ -11,6 +11,8 @@ requires-python = ">=3.12"
 dependencies = [
     # Credential storage in the OS credential manager.
     "keyring>=25",
+    # The provider adapter talks the OpenAI-compatible chat API (ARCHITECTURE.md D9).
+    "openai>=3",
 ]
 
 [project.optional-dependencies]

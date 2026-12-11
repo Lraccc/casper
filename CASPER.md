@@ -118,7 +118,7 @@ The target experience, in the user's own terms:
 
 ## 9. Long-Term Capabilities
 
-These are the target capabilities of the ecosystem. **None of them are implemented yet** — the current project state is documentation only (see [ROADMAP.md](ROADMAP.md)).
+These are the target capabilities of the ecosystem. **Only the third — AI Conversations — has a working slice today**, and only for text in a single session; the rest are not implemented yet (see [ROADMAP.md](ROADMAP.md)).
 
 | # | Capability | Description |
 |---|---|---|
@@ -163,9 +163,11 @@ Any AI coding agent working on this project should:
 
 ## 12. Project Status
 
-**Current phase:** Phase 0 — Research and Architecture.
+**Current phase:** Phase 2 — AI Intelligence. Phase 1 (Core Foundation) is complete.
 
-The initial priority is to design and establish the underlying system before implementing the complete CASPER assistant. The documentation foundation exists; no application code has been written.
+The documentation foundation exists and the Phase 1 core runtime is implemented and tested: lifecycle, configuration, credential storage, structured logging with redaction, the domain types, the error taxonomy and the `casper` command. The Phase 2 conversation slice is also in place and verified live against the local gateway: the provider adapter, the credential store that reads the gateway's own keychain entry, the conversation engine that holds a session's context, CASPER's system prompt, and an interactive `casper` session that answers and remembers what you said.
+
+What does *not* exist yet: memory that survives a session, voice, tools, web access, and automation. CASPER's system prompt says so plainly rather than letting the model imply otherwise.
 
 Future implementation decisions should align with this document.
 

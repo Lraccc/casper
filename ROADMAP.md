@@ -33,9 +33,9 @@ No calendar estimates are given. A solo developer working part-time should expec
 
 | Phase | Status |
 |---|---|
-| Phase 0 — Research and Architecture | **In Progress** — documentation and the stack decision are complete; the Phase 0 voice audition, the v1 provider shortlist and the remaining §12 decisions are outstanding. |
+| Phase 0 — Research and Architecture | **In Progress** — documentation, the stack decision and the v1 provider decision are complete; the Phase 0 voice audition and the remaining §12 decisions are outstanding. |
 | Phase 1 — Core Foundation | **In Progress** — core skeleton, config, logging, credentials, lifecycle, domain types, CLI and tests are implemented and passing. See §Phase 1 for the exact checklist state. |
-| Phase 2 — AI Intelligence | Planned |
+| Phase 2 — AI Intelligence | **In Progress** — the provider contract, the v1 adapter, the conversation engine, the system prompt and the interactive CLI are implemented and tested, and verified live against the OmniRoute gateway with the real credential; the Central Intelligence, the model router, context trimming and memory injection are not. |
 | Phase 3 — Agent Ecosystem | Planned |
 | Phase 4 — Memory | Planned |
 | Phase 5 — Voice | Planned |
@@ -111,7 +111,7 @@ flowchart LR
 | **Model selection** | A configurable default model, chosen in settings | Phase 2 | No automatic routing by task type |
 | **System prompt** | The personality and behavioural rules from [CASPER.md](CASPER.md) §5–§6 | Phase 2 | — |
 | **Conversation memory** | The current conversation persists across restarts | Phase 4 | No long-term memory, no retrieval, no extraction |
-| **Web search** | One read-only tool: search the web, answer with sources | Phase 6 | No desktop, filesystem, shell or Git tools |
+| **Web search** | One read-only tool: search the web, answer with sources | Phase 6 | No desktop, filesystem, shell or Git tools. A separate tool with its own permission class — not a provider built-in (D9: the v1 adapter assumes no built-in web search tool) |
 | **Permission gate** | The full tiered model, with only the safe tier populated | Phase 6 | No sensitive or critical tools exist yet — the gate is proven, not exercised |
 | **Minimal desktop window** | A chat window and a settings view | Phase 7 | No agent monitor, audit viewer, memory browser or onboarding |
 | **Observability** | Correlation IDs and per-request logs, as built in Phase 1 | Phase 1 | — |
@@ -246,10 +246,10 @@ Naming them now, so they are not a surprise later:
 - [x] The three foundation documents exist, are consistent with each other, and describe no feature as implemented that is not.
 - [ ] Requirements are written down, with non-goals stated explicitly.
 - [ ] The language/runtime and core structure are decided and recorded with reasoning.
-- [ ] The v1 provider set and local-model policy are decided.
+- [x] The v1 provider set and local-model policy are decided. *(Resolved — D9–D12 in [ARCHITECTURE.md](ARCHITECTURE.md) §0.1: one provider-agnostic adapter over the OpenAI-compatible chat API, pointed at the local OmniRoute gateway with free models; no local models at launch.)*
 - [ ] A stack decision note exists covering every category in [ARCHITECTURE.md](ARCHITECTURE.md) §10.
 - [ ] A wake-word engine and a TTS voice have been auditioned against the voice identity.
-- [ ] The development environment builds and runs a trivial program in the chosen stack.
+- [x] The development environment builds and runs a trivial program in the chosen stack. *(Verified — the `.venv` is provisioned, `casper` is installed as a console script, and the `casper` command starts, reports healthy status and shuts down cleanly.)*
 - [ ] The repository is initialized with a `.gitignore` that excludes credentials, `.env` files, and local data.
 - [ ] The open questions in [ARCHITECTURE.md](ARCHITECTURE.md) §12 are answered or explicitly deferred with an owner.
 
@@ -283,7 +283,7 @@ Naming them now, so they are not a surprise later:
 | 1.2 | Application lifecycle | Entry point, dependency construction, subsystem registration, ordered startup, graceful shutdown, health/status reporting. |
 | 1.3 | Subsystem registry | A small interface (`on_start`, `on_ready`, `on_shutdown`) so subsystems register themselves and the core stays free of feature imports. |
 | 1.4 | Configuration management | Two-tier config (user settings vs. system config), strict validation at startup, no silent defaults for invalid values. |
-| 1.5 | Credential store integration | Store and retrieve provider API keys via the OS credential store. No plaintext config file, no keys in logs or command-line arguments. |
+| 1.5 | Credential store integration | Store and retrieve provider API keys via the OS credential store. No plaintext config file, no keys in logs or command-line arguments. *(Done — `keyring` store, plus a dedicated read-only store that reads OmniRoute's own keychain entry in place, without copying it.)* |
 | 1.6 | Logging | Structured logs, levels, correlation IDs, redaction of secrets and sensitive values, rotating files with a size cap. |
 | 1.7 | Error handling | The common error taxonomy from [ARCHITECTURE.md](ARCHITECTURE.md) §7, plus a top-level handler that reports failures with cause and next step rather than crashing silently. |
 | 1.8 | Data model | The core domain types: `Request`, `Response`, `Message`, `Turn`, `Conversation`, `ToolCall`, `ToolResult`, `MemoryItem`, `PermissionDecision`. |
@@ -313,7 +313,7 @@ Naming them now, so they are not a surprise later:
 - [x] Every log line carries a correlation ID and a level; secrets and sensitive values are redacted.
 - [x] The error taxonomy is implemented and unit-tested.
 - [x] Core domain types are defined and documented.
-- [x] The test suite passes and covers config, redaction, and the error taxonomy. *(89 tests passing.)*
+- [x] The test suite passes and covers config, redaction, and the error taxonomy. *(133 tests passing.)*
 - [x] The repository contains no credential material, and `.gitignore` covers `.env` and local data paths.
 - [ ] The core exposes a real subsystem that the Phase 2 Central Intelligence registers — the registry is proven by tests, but the core itself registers nothing yet.
 
@@ -342,51 +342,52 @@ Naming them now, so they are not a surprise later:
 
 | # | Task | Notes |
 |---|---|---|
-| 2.1 | Provider contract | Define the internal provider interface: capabilities, model listing, streaming completion, health. |
-| 2.2 | First provider adapter | Implement for the chosen v1 provider(s), including streaming and the common error mapping. |
+| 2.1 | Provider contract | Define the internal provider interface: capabilities, model listing, streaming completion, health. *(Done — `casper/providers/base.py`.)* |
+| 2.2 | First provider adapter | Implement the thin OpenAI-compatible adapter (D9–D11) over the standard `openai` async SDK: base URL, model name and credential name all from config; request timeout and a bounded retry with backoff; the common error mapping. *(Done — `casper/providers/openai_compat.py`; 23 tests. Verified live against the OmniRoute gateway with the real credential.)* |
 | 2.3 | Model metadata | Per-model capability and cost metadata: context size, tool support, streaming, price. The router reads this; nothing hardcodes a price. |
 | 2.4 | Model selection | Rules mapping request type to a model tier: conversation, extraction, tool use, long-horizon reasoning, trivial command. |
 | 2.5 | Model routing | Implement the selection order from [ARCHITECTURE.md](ARCHITECTURE.md) §3.3, including explicit overrides, agent defaults, capability checks, and policy filters. |
-| 2.6 | Fallback chain | Explicit, configured fallback on rate-limit/unavailability. A refusal is never rerouted. |
-| 2.7 | Conversation engine | Context assembly: system/persona prompt, recent turns, injected memory, tool results. Context-window management when the history grows. |
-| 2.8 | Central intelligence | The single request entry point: classify conversational vs. task, delegate, finalize, return. |
-| 2.9 | Streaming path | Token-by-token delivery through the engine to the caller. |
-| 2.10 | System prompt | The persona and behavioural rules from [CASPER.md](CASPER.md) §5–§6, expressed as the prompt CASPER actually runs with. |
-| 2.11 | Cost and usage tracking | Record tokens, model, latency, and estimated cost per request; surface the totals. |
+| 2.6 | Fallback chain | Deferred out of v1 (D11: one provider, no fallback chain). Explicit, configured fallback on rate-limit/unavailability returns when a second provider is added. A refusal is never rerouted. |
+| 2.7 | Conversation engine | Context assembly: system/persona prompt, recent turns, injected memory, tool results. Context-window management when the history grows. *(Partly done — `casper/conversation/engine.py` assembles the system prompt, the session history and the new message, streams the answer, and commits a turn only when the stream completes. Memory injection and context trimming are not implemented.)* |
+| 2.8 | Central intelligence | The single request entry point: classify conversational vs. task, delegate, finalize, return. *(Not started — the CLI calls the Conversation Engine directly, which is the seam the Central Intelligence will occupy.)* |
+| 2.9 | Streaming path | Token-by-token delivery through the engine to the caller. *(Done — deltas are written to the console as they arrive; the provider's existing retry safeguards against duplicating a partial answer are preserved.)* |
+| 2.10 | System prompt | The persona and behavioural rules from [CASPER.md](CASPER.md) §5–§6, expressed as the prompt CASPER actually runs with. *(Done — `casper/conversation/prompt.py`.)* |
+| 2.11 | Cost and usage tracking | Record tokens, model, latency, and estimated cost per request; surface the totals. In v1 the provider is free, so latency and reliability are the numbers that matter — the per-request model must be visible so the owner can tell which model produced an answer (known risk in [ARCHITECTURE.md](ARCHITECTURE.md) §0.1). |
 
 ## Dependencies
 
 - Phase 1 complete (logging, config, domain types, error taxonomy).
 - A provider credential in the OS credential store.
-- Provider shortlist decision (0.4).
+- Provider shortlist decision (0.4) — **done**, see D9–D12 in [ARCHITECTURE.md](ARCHITECTURE.md) §0.1.
 
 ## Expected Deliverables
 
-- A working text conversation: input → provider → streamed response.
-- At least two provider adapters, or one adapter plus the contract exercised against a mock — proving the boundary is real.
-- A documented routing policy with its fallback chain.
-- A conversation engine with context assembly and trimming.
+- A working text conversation: input → provider → streamed response. *(Done — the interactive CLI.)*
+- The provider contract exercised against a mock — proving the boundary is real, without a second live provider (D11: one adapter in v1).
+- A documented routing policy. Its fallback chain is deferred out of v1 (D11) and returns with the second provider.
+- A conversation engine with context assembly and trimming. *(Assembly done; trimming not.)*
 - The Central Intelligence entry point.
 - Per-request cost and usage reporting.
 
 ## Definition of Done
 
-- [ ] A text request produces a streamed, context-aware response.
-- [ ] Adding a second provider requires changes only inside its adapter.
+- [x] A text request produces a streamed, context-aware response. *(Done — the interactive CLI keeps the session's context; verified live against the OmniRoute gateway, where a second question demonstrably used the first one's context.)*
+- [ ] Adding a second provider requires changes only inside its adapter. *(D9: in v1 a paid provider is a config change — base URL, model name, credential — and not a code change at all.)*
 - [ ] The router selects by task type and honours explicit overrides.
-- [ ] A simulated rate-limit on the primary provider falls back to the configured next model, and the fallback is logged and visible.
+- [ ] A simulated rate-limit on the primary provider falls back to the configured next model, and the fallback is logged and visible. *(Deferred out of v1 — D11. In v1 the adapter's bounded retry with backoff absorbs transient limits; the chain returns with the second provider.)*
 - [ ] A refusal is surfaced as the answer, not rerouted.
 - [ ] Conversations longer than the context window are trimmed or summarized without silent loss — what was dropped is recorded.
 - [ ] Per-request token counts, model used, latency, and estimated cost are recorded and retrievable.
-- [ ] The system prompt reflects the personality and behavioural rules in [CASPER.md](CASPER.md) §5–§6.
+- [x] The system prompt reflects the personality and behavioural rules in [CASPER.md](CASPER.md) §5–§6.
 - [ ] Tests cover the routing rules, the fallback chain, and context trimming.
 
 ## Potential Technical Challenges
 
 | Challenge | Handling |
 |---|---|
-| Provider API drift | Keep each adapter thin; map provider errors into the common taxonomy immediately. |
-| Retrying into a bill | Retries and fallbacks can multiply cost. Cap retries, track spend, and make the chain explicit. |
+| Provider API drift | Keep each adapter thin; map provider errors into the common taxonomy immediately. In v1 the adapter targets a standard interface (D9), so a vendor's quirks surface as configuration rather than as code changes. |
+| Retrying into a bill | Retries and fallbacks can multiply cost. Cap retries, track spend, and make the chain explicit. In v1 the provider is free, so the risk is latency and duplicate work rather than money — but the retry budget is still bounded. |
+| Free-model latency and unreliability | The v1 provider is free (D10): 20–40s per call, occasional server errors mid-response. Generous request timeout, bounded retry with backoff, and a visible thinking state in the UI — CASPER must never appear to hang. Record the model and latency per request so the owner can see what answered. |
 | Streaming and context trimming interaction | Trim before the request, not mid-stream. |
 | Prompt size growth | Keep the system prompt stable and put volatile content last, so provider-side prompt caching stays effective. |
 
@@ -599,7 +600,7 @@ Naming them now, so they are not a surprise later:
 | 6.4 | Audit log | Every decision — approved, denied, auto-approved, timed out — with tool, arguments, requesting agent, and timestamp. |
 | 6.5 | System tools | Launch and focus applications; read and write files within allowed paths; system status; volume and media control. |
 | 6.6 | Desktop automation | OS accessibility APIs first, coordinate clicking as fallback; structured results over screenshots. |
-| 6.7 | Web intelligence tools | Search, fetch, extract readable text, and summarize with source attribution. Retrieved content is treated as data, never instructions. |
+| 6.7 | Web intelligence tools | Search, fetch, extract readable text, and summarize with source attribution. Retrieved content is treated as data, never instructions. The MVP's search slice lands here: a separate tool with its own permission class, because the v1 provider adapter assumes no built-in web search tool (D9). The search backend and its credential are decided in this phase. |
 | 6.8 | Developer tools | Scoped shell execution, filesystem access within project boundaries, Git read operations, build/test invocation. |
 | 6.9 | Injection defence | Sanitize and mark retrieved web/file content as untrusted; verify that untrusted content cannot cause tool calls on its own. |
 | 6.10 | Background and scheduled tasks | If approved (open question 9 in [ARCHITECTURE.md](ARCHITECTURE.md) §12): a scheduler for owner-defined recurring tasks, with the same permission rules. |
