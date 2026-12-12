@@ -465,30 +465,22 @@ def _is_text(media: str) -> bool:
     return media.startswith("text/") or media in TEXT_TYPES
 
 
-async def _read_raw(response: Any, cap: int) -> tuple[bytes, bool, bool, bool]:
+async def _read_raw(response: Any, cap: int) -> tuple[bytes, bool, bool]:
     """The bytes that arrive over the connection, capped, whether the body
-    was cut off, whether those bytes still need decoding, and whether the
-    body could not be decoded at all.
+    was cut off, and whether those bytes still need decoding.
 
     The raw bytes are read rather than the decoded ones, so the cap counts
     what came over the wire: a server that compresses, or that pads a body
     with blocks that inflate to nothing, must not be able to make CASPER
     pull an unbounded body.
     """
-    import httpx2
-
     if response.is_stream_consumed:
         # The body was handed over at once rather than streamed, and the
         # client has already decoded it. It is capped here in the same way.
-        try:
-            content = response.content
-        except httpx2.DecodingError:
-            # The body claimed to be compressed and was not. The page is
-            # unreadable, and the caller is told so rather than being given
-            # an opaque error.
-            logger.warning("the page could not be fully decoded", extra={"context": {}})
-            return b"", False, False, True
-        return content[:cap], len(content) > cap, False, False
+        # A body that could not be decoded never reaches this point: the
+        # client raises while it reads, before the response exists.
+        content = response.content
+        return content[:cap], len(content) > cap, False
 
     buffer = bytearray()
     truncated = False
@@ -499,7 +491,7 @@ async def _read_raw(response: Any, cap: int) -> tuple[bytes, bool, bool, bool]:
             # of exactly the cap was read whole.
             truncated = True
             break
-    return bytes(buffer[:cap]), truncated, True, False
+    return bytes(buffer[:cap]), truncated, True
 
 
 def _decode_body(raw: bytes, headers: Any) -> tuple[bytes, bool]:
@@ -546,6 +538,12 @@ def _build_client(
     pass in. The verifying context is the one the HTTP stack would build by
     itself — truststore on Windows — and it is asked for explicitly, so that
     a later edit cannot quietly turn the verification off.
+
+    The context ignores `SSL_CERT_FILE` and `SSL_CERT_DIR`, because the
+    client ignores the environment too (`trust_env=False`, set below). The
+    trust roots are the machine's own, and a stray environment variable
+    cannot quietly replace them — or point the fetch at a file that is not
+    there.
     """
     import httpx2
     import httpcore2
@@ -566,7 +564,7 @@ def _build_client(
         # The certificate is checked against the hostname, and it is checked
         # at all. The context is the stack's own verifying one, built with
         # the hostname check on and the certificate required.
-        verify=httpcore2.default_ssl_context(),
+        verify=httpcore2.default_ssl_context(_trust_env=False),
     )
 
 
@@ -649,13 +647,12 @@ async def fetch(
                         hint="CASPER reads HTML and plain text only",
                     )
 
-                buffer, truncated, is_raw, undecodable = await _read_raw(
-                    response, MAX_FETCH_BYTES
-                )
+                buffer, truncated, is_raw = await _read_raw(response, MAX_FETCH_BYTES)
                 if is_raw:
                     raw, undecodable = _decode_body(buffer, response.headers)
                 else:
                     raw = buffer
+                    undecodable = False
             finally:
                 await response.aclose()
 

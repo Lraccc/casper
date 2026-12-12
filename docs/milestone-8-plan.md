@@ -53,6 +53,18 @@
 > stack's verifying context asked for explicitly, and a test asserts on the
 > context that client actually holds.
 >
+> **Second follow-up after the reviewer's re-verification.** The reviewer
+> confirmed F7 closed by mutation, and raised two low items: the explicit
+> context honoured `SSL_CERT_FILE` (so a variable pointing at a missing file
+> crashed the fetch with a raw `FileNotFoundError`, and a valid one silently
+> replaced the machine's trust roots), and the percent-encoded-CRLF test
+> asserted on a header the handshake never sent, so it could not fail. The
+> context now ignores the environment, as the client does; the test now
+> asserts on the header the request actually carries. Both fixes are
+> mutation-checked: reverting the context to the environment-reading one
+> fails the new trust-root test, and percent-decoding the host fails the
+> header test.
+>
 > **Live verification is BLOCKED:** it needs a Tavily API key in the OS
 > keychain under the name `tavily`, which the owner must add themselves.
 > Nothing in the test suite touches the network or spends a credit.

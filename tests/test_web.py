@@ -1802,31 +1802,30 @@ class TestTheTLSHandshake:
             )
         assert server.host_header == [TLS_HOST]
 
-    async def test_a_percent_encoded_newline_cannot_split_the_host_header(self, tmp_path):
+    async def test_a_percent_encoded_newline_cannot_split_the_host_header(self):
         """The `Host` header is a value, not an authority.
 
-        A hostname carrying a percent-encoded CRLF must not become a second
-        header, and must not change who the request appears to go to. The
-        name used here survives URL parsing, so the request really is made
-        and the server really is asked.
+        A hostname carrying a percent-encoded CRLF must stay one header
+        value with no newline in it. The name used here survives URL
+        parsing, so the request really is made; the header it carries is
+        checked where it is decided, because a certificate cannot name a
+        percent-encoded host and the handshake would fail before any header
+        was sent.
         """
-        cert = tmp_path / "server.pem"
-        cert.write_text(_GOOD_CERT + _GOOD_CERT_KEY, encoding="ascii")
-        async with _TLSServer(str(cert), str(cert)) as server:
-            transport, _ = _tls_transport(_ca_file(tmp_path), server.port)
-            with pytest.raises(WebFetchError):
-                await fetch(
-                    "https://good.example.com%0d%0aX-Injected%3A%20yes/page",
-                    resolver=resolver_for(PUBLIC),
-                    transport=transport,
-                )
-        # The certificate does not name that host, so the request is refused
-        # before any header is sent. If one was sent, it was a single value
-        # with no newline in it.
-        for header in server.host_header:
-            assert "\r" not in header
-            assert "\n" not in header
-        assert len(server.host_header) <= 1
+        recorder: list[httpx2.Request] = []
+
+        await fetch(
+            "https://good.example.com%0d%0aX-Injected%3A%20yes/page",
+            resolver=resolver_for(PUBLIC),
+            transport=transport_for(answering(recorder=recorder)),
+        )
+
+        hosts = [
+            value for name, value in recorder[0].headers.raw if name.lower() == b"host"
+        ]
+        assert len(hosts) == 1
+        assert b"\r" not in hosts[0]
+        assert b"\n" not in hosts[0]
 
     def test_the_verification_cannot_be_switched_off(self):
         """The client the tool builds verifies the certificate and the name.
@@ -1836,6 +1835,22 @@ class TestTheTLSHandshake:
         """
         import ssl
 
+        client = _build_client(connect=10.0, read=30.0)
+        context = client._transport._pool._ssl_context
+        assert context is not None
+        assert context.check_hostname is True
+        assert context.verify_mode == ssl.CERT_REQUIRED
+
+    def test_the_environment_cannot_replace_the_trust_roots(self, monkeypatch):
+        """A stray `SSL_CERT_FILE` cannot point the fetch elsewhere.
+
+        The client ignores the environment, so the trust roots are the
+        machine's own. A variable pointing at a file that is not there must
+        not crash the fetch with an error that is not a `WebFetchError`.
+        """
+        import ssl
+
+        monkeypatch.setenv("SSL_CERT_FILE", "C:/nonexistent/ca.pem")
         client = _build_client(connect=10.0, read=30.0)
         context = client._transport._pool._ssl_context
         assert context is not None
