@@ -385,9 +385,11 @@ connection is made, and the checks are the strict ones:
   address, and the check is never switched off — so a certificate issued for
   the address the connection happens to use is refused;
 * every redirect is checked the same way, and at most five are followed;
-* the response is streamed and cut off at 512 KiB, the text at 20,000
-  characters, and the timeouts are bounded at 10 seconds to connect and 30
-  seconds to read.
+* the response is streamed and cut off at 512 KiB of the bytes that arrive
+  over the connection — the cap counts the wire bytes, not what they decode
+  to, so a server cannot make CASPER pull an unbounded body by compressing
+  it. The text is capped at 20,000 characters, and the timeouts are bounded
+  at 10 seconds to connect and 30 seconds to read.
 
 **Search credits.** Tavily's free Researcher plan gives 1,000 credits a month,
 and a basic search costs one credit while an advanced one costs two. CASPER

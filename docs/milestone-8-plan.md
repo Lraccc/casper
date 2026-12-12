@@ -24,8 +24,8 @@
 > address and keeps the hostname in the `Host` header and the TLS server name,
 > so the hostname is resolved exactly once. Redirects are disabled in the HTTP
 > client and followed by CASPER, with each hop re-validated; the body is
-> streamed under the byte cap rather than downloaded whole; `allow_http` stays
-> off in production and in every test.
+> streamed under the byte cap rather than downloaded whole; plain HTTP is
+> refused with no switch that could turn it on.
 >
 > **Follow-up after the owner's Stage 2 review — the TLS clarification.**
 > The owner asked for proof that the certificate is checked against the
@@ -38,8 +38,12 @@
 > certificates: the right name is accepted, a different host is refused, a
 > certificate issued for the pinned address is refused, and an untrusted
 > authority is refused. The same cases run against the production trust
-> context. A mutation check confirms the tests are not vacuous: removing the
-> SNI extension makes seven of them fail with "IP address mismatch".
+> context. A mutation check confirms the tests are not vacuous: of the twelve
+> tests in that class, removing the SNI extension makes nine fail (six of them
+> with "IP address mismatch", three with the truststore chain error), and
+> pointing the SNI at the pinned address instead of the hostname fails the
+> same nine. The three that survive are the ones that check the trust
+> context's own properties, which do not depend on the server name.
 >
 > **Live verification is BLOCKED:** it needs a Tavily API key in the OS
 > keychain under the name `tavily`, which the owner must add themselves.

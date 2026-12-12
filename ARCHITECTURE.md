@@ -578,14 +578,15 @@ The test suite proves this with a **real TLS handshake** against a local server,
 
 **The address rules** (Milestone 8, Stage 2):
 
-- **Only `https:`.** Plain HTTP is refused unless explicitly allowed, and `file:`, `data:`, `ftp:` and `javascript:` are refused outright. A URL carrying a username or a password is refused too.
+- **Only `https:`.** Plain HTTP is refused, and so are `file:`, `data:`, `ftp:` and `javascript:`. There is no switch that turns plain HTTP on. A URL carrying a username or a password is refused too.
 - **Every resolved address must be globally routable.** Loopback, private (RFC 1918), link-local, reserved, unspecified, multicast, broadcast and the shared address space are all refused, and one bad address among good ones refuses the whole host. An IPv6 address that carries an IPv4 address inside it — mapped, 6to4 or NAT64 — is judged by the address it carries, so `::ffff:127.0.0.1` is refused exactly as `127.0.0.1` is.
 - **`localhost` is refused by name**, before any resolution happens.
 - **A DNS failure is a clear error**, never a silent fallback to an unchecked address.
+- **An internationalised hostname is carried in its ASCII form.** The resolver is given the name as written; the `Host` header and the TLS server name get the IDNA form, because a header is bytes and a non-ASCII name is not. Both name the same site.
 
 **Every redirect is checked the same way.** The HTTP client does not follow redirects at all; CASPER follows them itself, at most five, and each destination is resolved, checked and pinned again before it is requested. A redirect to a private address is refused, not followed.
 
-**The response is read with a limit, and the timeouts are bounded.** The body is streamed and stopped at 512 KiB rather than downloaded whole; the extracted text is capped at 20,000 characters; the connect timeout is at most 10 seconds and the read timeout at most 30, and a configured timeout may lower them but never raise them.
+**The response is read with a limit, and the timeouts are bounded.** The body is streamed and stopped at 512 KiB of the bytes that arrive over the wire rather than downloaded whole — the cap is on the wire, not on what those bytes decode to, so a server cannot make CASPER pull an unbounded body by compressing it or by padding it with blocks that inflate to nothing. The extracted text is capped at 20,000 characters; the connect timeout is at most 10 seconds and the read timeout at most 30, and a configured timeout may lower them but never raise them.
 
 **The extracted text is data.** The extraction drops `<script>`, `<style>`, `<head>`, `<template>` and `<svg>`, and drops elements the page hides with the `hidden` attribute or a hiding `style` — text the page does not show the reader is not part of the readable text. The title and the source URL are kept, and they live inside the fence, so a page cannot masquerade as something CASPER said.
 

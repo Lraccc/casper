@@ -222,9 +222,9 @@ so a second DNS answer cannot move the request somewhere else. The certificate
 is still checked against the hostname you approved, not against the address the
 connection happened to use, and that check is never switched off. Every redirect
 is checked the same way, at most five of them, and the page is read with a size
-cap and a time limit. The text that comes back is fenced as untrusted data, so
-a page that tries to give orders is something the model *reads*, not something
-it *obeys*.
+cap on the bytes that arrive over the connection and a time limit. The text
+that comes back is fenced as untrusted data, so a page that tries to give
+orders is something the model *reads*, not something it *obeys*.
 
 Agents and tools are declarative files. The four built-in bundles are written to
 `<data_dir>/agents/` on first run and you can edit them; adding an agent is

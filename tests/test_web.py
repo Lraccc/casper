@@ -21,7 +21,9 @@ test here touches the network and no DNS is ever queried.
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
+import random
 import socket
 
 import httpx2
@@ -237,12 +239,10 @@ class TestTheURLChecks:
         with pytest.raises(WebFetchError, match="only an https URL"):
             validate_fetch_url(url, resolver=resolver_for(PUBLIC))
 
-    def test_plain_http_can_be_allowed_explicitly(self):
-        """The escape hatch exists, and it is off by default."""
-        target = validate_fetch_url(
-            "http://example.com/", resolver=resolver_for(PUBLIC), allow_http=True
-        )
-        assert target.scheme == "http"
+    def test_plain_http_is_refused_with_no_way_to_allow_it(self):
+        """There is no switch: a page fetched over plain HTTP can be changed."""
+        with pytest.raises(WebFetchError, match="only an https URL"):
+            validate_fetch_url("http://example.com/", resolver=resolver_for(PUBLIC))
 
     def test_a_url_with_a_password_is_refused(self):
         with pytest.raises(WebFetchError, match="username or a password"):
@@ -364,6 +364,28 @@ class TestTheConnectionIsPinned:
             transport=transport_for(answering(recorder=recorder)),
         )
         assert recorder[0].extensions["sni_hostname"] == "example.com"
+
+    async def test_an_internationalised_host_is_sent_in_its_ascii_form(self):
+        """A header is bytes, so an IDN is carried as its IDNA form.
+
+        The resolver is given the name as written; the `Host` header and the
+        TLS server name get the ASCII form, which is the same site.
+        """
+        recorder: list[httpx2.Request] = []
+        resolved: list[str] = []
+
+        def resolving(host: str, port: int) -> list[str]:
+            resolved.append(host)
+            return [PUBLIC]
+
+        await fetch(
+            "https://xn--fiqs8s.icom.museum/page",
+            resolver=resolving,
+            transport=transport_for(answering(recorder=recorder)),
+        )
+        assert recorder[0].headers["host"] == "xn--fiqs8s.icom.museum"
+        assert recorder[0].extensions["sni_hostname"] == "xn--fiqs8s.icom.museum"
+        assert resolved == ["中国.icom.museum"]
 
     async def test_the_hostname_is_never_resolved_twice(self):
         """One resolution, one request: there is no window to rebind in."""
@@ -792,6 +814,102 @@ class TestTheLimits:
         )
         assert len(out) < MAX_OUTPUT_CHARS + 200
         assert "characters" in out
+
+    async def test_the_limit_counts_the_bytes_that_arrive_not_the_bytes_they_decode_to(self):
+        """A compressed body is capped on the wire, not after it is inflated.
+
+        A page that inflates to far more than the limit is cut off on the
+        bytes that came over the connection, so a server cannot make CASPER
+        pull an unbounded body by compressing it.
+        """
+        chunks: list[int] = []
+        random_bytes = random.Random(0).randbytes(32 * 1024)
+
+        class Stream(httpx2.AsyncByteStream):
+            async def __aiter__(self):
+                # A body of 8 MiB that does not compress: the bytes that
+                # arrive are as many as the bytes that were sent.
+                for _ in range(256):
+                    chunks.append(1)
+                    yield gzip.compress(random_bytes)
+
+            async def aclose(self):
+                pass
+
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(
+                200,
+                headers={"Content-Type": "text/plain", "Content-Encoding": "gzip"},
+                stream=Stream(),
+            )
+
+        out = await fetch(
+            "https://example.com/huge",
+            resolver=resolver_for(PUBLIC),
+            transport=transport_for(handler),
+        )
+        assert "cut off" in out
+        # The 8 MiB body was not read whole.
+        assert len(chunks) < 256
+
+    async def test_a_body_that_inflates_to_nothing_still_stops_at_the_limit(self):
+        """The cap does not depend on the body producing any output.
+
+        A body made of deflate blocks that inflate to nothing would never
+        reach a limit measured in decoded bytes, so the limit is measured in
+        the bytes that arrive.
+        """
+        chunks: list[int] = []
+
+        class Stream(httpx2.AsyncByteStream):
+            async def __aiter__(self):
+                for _ in range(200):
+                    chunks.append(1)
+                    # An empty stored deflate block: five bytes on the wire,
+                    # and nothing at all once decoded.
+                    yield b"\x00\x00\x00\xff\xff" * 2048
+
+            async def aclose(self):
+                pass
+
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(
+                200,
+                headers={"Content-Type": "text/plain", "Content-Encoding": "deflate"},
+                stream=Stream(),
+            )
+
+        await fetch(
+            "https://example.com/empty",
+            resolver=resolver_for(PUBLIC),
+            transport=transport_for(handler),
+        )
+        # 200 pieces of 10 KiB is 2 MiB, and only the first 512 KiB was read.
+        assert len(chunks) < 200
+
+    async def test_a_compressed_body_is_read_as_text(self):
+        """Capping the wire bytes does not stop the page being read.
+
+        A body that arrives compressed is decoded, and a page cut off part
+        way through the compressed document still yields the text that was
+        there before the cut.
+        """
+        text_body = "<html><body><p>the quick brown fox</p></body></html>"
+
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(
+                200,
+                headers={"Content-Type": "text/html", "Content-Encoding": "gzip"},
+                content=gzip.compress(text_body.encode()),
+            )
+
+        out = await fetch(
+            "https://example.com/page",
+            resolver=resolver_for(PUBLIC),
+            transport=transport_for(handler),
+        )
+        assert "the quick brown fox" in out
+        assert "cut off" not in out
 
     def test_the_timeouts_have_ceilings(self):
         assert MAX_CONNECT_TIMEOUT_SECONDS == 10.0
@@ -1613,6 +1731,24 @@ class TestTheTLSHandshake:
             )
         assert server.host_header == [TLS_HOST]
 
+    async def test_a_percent_encoded_newline_cannot_split_the_host_header(self, tmp_path):
+        """The `Host` header is a value, not an authority.
+
+        A hostname carrying a percent-encoded CRLF must not become a second
+        header, and must not change who the request appears to go to.
+        """
+        cert = tmp_path / "server.pem"
+        cert.write_text(_GOOD_CERT + _GOOD_CERT_KEY, encoding="ascii")
+        async with _TLSServer(str(cert), str(cert)) as server:
+            transport, _ = _tls_transport(_ca_file(tmp_path), server.port)
+            with pytest.raises(WebFetchError):
+                await fetch(
+                    "https://good.example.com%0d%0aX-Injected:%20yes/page",
+                    resolver=resolver_for(PUBLIC),
+                    transport=transport,
+                )
+        assert server.host_header == []
+
     def test_the_verification_cannot_be_switched_off(self):
         """The production context verifies the certificate and the name."""
         import ssl
@@ -1636,6 +1772,27 @@ class TestTheTLSHandshake:
         assert context is not None
         assert context.check_hostname is True
         assert context.verify_mode == ssl.CERT_REQUIRED
+
+    async def test_the_production_trust_context_refuses_the_pinned_address(self, tmp_path):
+        """The production stack refuses it too.
+
+        The trust store a real fetch uses is a different implementation from
+        the OpenSSL one above — on Windows it is truststore, which verifies
+        through the Windows certificate APIs. So the case that matters is
+        checked on both stacks: a certificate issued for the pinned address
+        would pass if the verification used the address, and it must not.
+        """
+        cert = tmp_path / "server.pem"
+        cert.write_text(_IP_CERT + _IP_CERT_KEY, encoding="ascii")
+        async with _TLSServer(str(cert), str(cert)) as server:
+            transport, _ = _production_tls_transport(_TEST_CA, server.port)
+            with pytest.raises(WebFetchError):
+                await fetch(
+                    f"https://{TLS_HOST}/page",
+                    resolver=resolver_for(PUBLIC),
+                    transport=transport,
+                )
+        assert server.sni == [TLS_HOST]
 
     async def test_the_production_trust_context_checks_the_hostname(self, tmp_path):
         """The trust store a real fetch uses also checks the name.
