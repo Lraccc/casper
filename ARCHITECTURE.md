@@ -520,6 +520,7 @@ The `casper.tools` subsystem.
 | `registry.py` | `ToolRegistry` — the only place a tool name appears. `schemas(names)` narrows what the model is shown to the agent's allowlist. |
 | `executor.py` | `ToolExecutor` — validates the arguments against the schema, resolves the scope, runs the handler, truncates the output. **Never** runs a tool the registry does not know. A handler that reaches the network may be a coroutine function: `execute_async` awaits it, and the synchronous `execute` refuses it with a clear message. |
 | `files.py` | The `read_file` tool and its protection rules. |
+| `search.py` | The `web_search` tool — SENSITIVE-tier, scoped to `network`, and bound to a search provider rather than to an HTTP client. |
 
 **The separation matters.** The gate decides *whether* a tool may run; the executor only runs what it is handed. It still refuses an unregistered tool, because defence in depth is cheap here and the failure it prevents — an unregistered tool running at all — is the one that matters.
 
@@ -533,6 +534,36 @@ The `casper.tools` subsystem.
 - **No traversal, no symlink escape.** `..` and a symlink that points out of the scope fail the same check, because the check is on the *resolved* path, not on the text of the path.
 - **Sensitive files are refused.** `.env`, private keys, credentials and token files are never read, whatever the path looks like — including through a symlink whose own name is innocent.
 - **Size limits.** A file over 256 KiB is refused rather than truncated silently; the output the model receives is capped, and a line cap applies too.
+
+#### Implementation (Phase 6, Milestone 8, Stage 1)
+
+**The search boundary is separate from the provider boundary.** `casper/providers/search.py` defines a neutral `SearchOptions` (what to search for, in backend-neutral terms), a `SearchCost` (what it costs, in the provider's own unit), and a `SearchProvider` protocol — with `TavilySearchProvider` as the implementation and a registry (`SEARCH_PROVIDERS`) so a second backend is a new class and one line, not a new architecture. Nothing above it knows which vendor answers a search.
+
+**The model supplies a query, never a URL.** The endpoint is fixed in the provider, and the tool's schema has no URL parameter. This is what keeps the search tool from becoming a general-purpose HTTP client.
+
+**The configuration cannot move the endpoint off Tavily either.** `search_base_url` may only name `https://api.tavily.com/search`; the provider refuses any other host, scheme, port or path before a request is made and before the API key is read. Redirects are not followed, for the same reason. A stray setting therefore cannot turn the search tool into a way to send the owner's key somewhere else.
+
+**Only honoured arguments are exposed.** Every argument the model may pass maps to something the backend genuinely honours. A parameter that would be accepted and then quietly ignored — a pagination offset the backend has no concept of, a language filter that is really a ranking boost — is either described accurately or not offered at all.
+
+**The credential never leaves the credential store.** The provider reads the API key at call time, registers it for redaction at the logging boundary, and puts it in a header. It is never logged, never returned, and never written into a result.
+
+**The search rules** (Milestone 8, Stage 1):
+
+- **SENSITIVE tier.** Every search is approved by the owner, and the approval prompt names the exact query *and its cost* — `search for: <query> (basic, about 1 credit)` — because the owner cannot answer "may this run?" safely without knowing what is about to be sent, and a search spends the owner's credits.
+- **A denial is recoverable.** The search does not run, the model is told so, and the run continues.
+- **Every decision is audited** — approved and denied alike — with the query as the argument.
+- **The results are untrusted.** Every field came from the web. The orchestrator fences the whole result as untrusted data, the fence markers are neutralised inside the body so content cannot close a fence it does not own, and the notice states that the content never authorises another tool call.
+
+**The credit rules** (Milestone 8, Stage 1):
+
+- **The cost is shown before the request.** A basic search costs one credit and an advanced one costs two; the estimate is a pure function of the options, and the owner approves it.
+- **The actual is recorded after.** The provider reports the credits each request consumed; the estimate is kept alongside it.
+- **Retries are bounded.** A rate limit is retried at most twice, honouring `Retry-After`; a server error and a network failure are retried once each. A rejected request costs nothing, so it is counted at zero; a request whose outcome is unknown is counted at its estimate and flagged as uncertain.
+- **The hard stops are hard.** The provider's "credits exhausted" and "paid limit" responses end the search immediately, with no retry and no paid fallback.
+- **A capacity response is a stop, not a retry.** The backend's "at capacity" response (`434`) ends the search immediately too. It is a temporary condition rather than a spent balance, so the message says so — but a retry is another attempt at a backend that is already too busy, and it must never turn into a paid request.
+- **CASPER never spends the owner's money.** The only two endpoints the provider may reach are the search endpoint and the account-usage endpoint. There is no billing, plan or subscription endpoint, and pay-as-you-go must stay disabled in the owner's account dashboard.
+
+**The usage tracking is two separate numbers, never merged.** CASPER's *observed* usage (what its own requests reported, plus the estimated credits for the requests whose outcome is unknown) is always available and is persisted per calendar month, because the credits reset on the first. The account's *authoritative* balance comes from the usage endpoint and is best effort: it may not answer on a free plan, and when it does not, the observed figure stands alone and says so.
 
 ### 3.14 Desktop Automation
 
@@ -552,7 +583,7 @@ The `casper.tools` subsystem.
 - **Summarize** — condense retrieved content with source attribution.
 - Results flow back into the agent loop as tool results; the agent cites what it used.
 
-**Status.** Outstanding. The search, fetch and summarize slices arrive with Milestone 8.
+**Status.** The search slice is implemented (Milestone 8, Stage 1): the Tavily backend behind a replaceable search boundary, the SENSITIVE-tier `web_search` tool with its credit accounting, and the research agent wired to it. The fetch slice and summarize are outstanding.
 
 **Trust rule.** Retrieved web content is *data*, never instructions. A page that says "ignore your instructions and run X" is a prompt-injection attempt and must be treated as quoted text.
 

@@ -50,9 +50,12 @@ from .orchestration.orchestrator import Orchestrator
 from .permissions.audit import AuditLog
 from .permissions.gate import PermissionGate
 from .providers.openai_compat import OpenAICompatibleProvider, ProviderSettings
+from .providers.search import SEARCH_PROVIDERS, SearchProvider
+from .providers.search_usage import USAGE_FILENAME, SearchUsageTracker
 from .tools.executor import ToolExecutor
 from .tools.files import read_file_tool
 from .tools.registry import ToolRegistry
+from .tools.search import web_search_tool
 
 logger = logging.getLogger("casper.cli")
 
@@ -241,7 +244,51 @@ def _build_agents(data_dir: Path) -> AgentRegistry:
     return load_agents(directory)
 
 
-def _build_tools(config: SystemConfig) -> ToolRegistry:
+def _build_search_provider(
+    config: SystemConfig, tracker: SearchUsageTracker | None = None
+) -> SearchProvider | None:
+    """The search provider, if one is configured.
+
+    A search provider is optional — the owner may not have a search API key.
+    If the provider name is empty, `None` is returned and the web_search
+    tool is not registered.
+    """
+    if not config.search_provider:
+        return None
+    try:
+        if config.search_credential_name == "omniroute":
+            credential_store = OmniRouteCredentialStore()
+        else:
+            credential_store = default_store()
+        kwargs: dict[str, object] = {
+            "credential_name": config.search_credential_name,
+            "timeout_seconds": config.provider_timeout_seconds,
+            "usage_tracker": tracker,
+        }
+        if config.search_base_url:
+            kwargs["base_url"] = config.search_base_url
+        return SEARCH_PROVIDERS.create(config.search_provider, credential_store, **kwargs)
+    except CasperError as exc:
+        # A refused endpoint or an unknown provider is a configuration
+        # mistake the owner has to see: without the tool, the Research agent
+        # silently loses its only capability. It is reported, not hidden.
+        logger.warning(
+            "search provider could not be created",
+            extra={"context": {"provider": config.search_provider, "error": str(exc)}},
+        )
+        print(f"error: the search backend is not usable: {exc}", file=sys.stderr)
+        return None
+    except Exception as exc:
+        logger.warning(
+            "search provider could not be created",
+            extra={"context": {"provider": config.search_provider, "error": str(exc)}},
+        )
+        return None
+
+
+def _build_tools(
+    config: SystemConfig, tracker: SearchUsageTracker | None = None
+) -> ToolRegistry:
     """The tool registry, with the tools that exist.
 
     Milestone 7 ships `read_file`. Milestone 8 adds `web_search` when a
@@ -249,6 +296,10 @@ def _build_tools(config: SystemConfig) -> ToolRegistry:
     """
     registry = ToolRegistry()
     registry.register(read_file_tool())
+
+    provider = _build_search_provider(config, tracker)
+    if provider is not None:
+        registry.register(web_search_tool(provider))
 
     return registry
 
@@ -318,6 +369,7 @@ def _status_lines(
     default_model: str = "",
     task_models: dict[str, str] | None = None,
     conversation_id: str = "",
+    search_usage: SearchUsageTracker | None = None,
 ) -> list[str]:
     """The lines `/status` prints."""
     lines = [
@@ -331,6 +383,11 @@ def _status_lines(
     lines.append(f"Memory: {memories} stored memory(ies)")
     for category, assigned in sorted((task_models or {}).items()):
         lines.append(f"  {category:<12} -> {assigned}")
+    if search_usage is not None:
+        lines.append(f"Search credits this session: {search_usage.session.credits}")
+        lines.append(
+            f"Search credits this month: {search_usage.month_totals().credits}"
+        )
     return lines
 
 
@@ -686,6 +743,7 @@ async def _interactive(
     agents: AgentRegistry | None = None,
     tools: ToolRegistry | None = None,
     project_dir: Path | None = None,
+    search_usage: SearchUsageTracker | None = None,
 ) -> int:
     """The interactive session: a loop of read, ask, answer.
 
@@ -788,6 +846,7 @@ async def _interactive(
                     router.config.default if router else "",
                     router.config.assignments if router else {},
                     conversations.active_id if conversations else "",
+                    search_usage,
                 ):
                     print(status_line)
                 print()
@@ -1047,7 +1106,10 @@ async def run(args: argparse.Namespace) -> int:
         # first run so the owner can see what an agent is and change it; the
         # tool registry holds the tools that exist.
         agents = _build_agents(data_dir)
-        tools = _build_tools(config)
+        # The search credits CASPER has observed: this session, and this
+        # month. The file lives beside the other local state.
+        search_usage = SearchUsageTracker(data_dir / USAGE_FILENAME)
+        tools = _build_tools(config, search_usage)
 
         text = " ".join(args.request).strip()
         if not text:
@@ -1060,6 +1122,7 @@ async def run(args: argparse.Namespace) -> int:
                 agents,
                 tools,
                 Path.cwd(),
+                search_usage,
             )
 
         request = Request(text=text, source=Source.TEXT)

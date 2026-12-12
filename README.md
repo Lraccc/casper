@@ -107,11 +107,14 @@ casper/
     base.py         the provider contract
     events.py       the event vocabulary: TEXT, TOOL_CALL, USAGE
     openai_compat.py  thin adapter over the OpenAI-compatible chat API
+    search.py       the search backend boundary, and the Tavily implementation
+    search_usage.py the search credit accounting: observed and authoritative
   tools/
     definition.py   what a tool is — schema, risk class, scope
     executor.py     the one place a tool actually runs
     files.py        the `read_file` tool and its protection rules
     registry.py     the tools CASPER knows
+    search.py       the `web_search` tool
 tests/              one module per core area
 scripts/
   live_m7.py        the live check: a real model, a real tool call
@@ -248,7 +251,7 @@ You: /agents
   general      default conversation and open-ended requests
                tools: read_file
   research     web search, fetch and synthesis with sources
-               tools: (none yet)
+               tools: web_search
   developer    codebase questions, build and debugging help
                tools: read_file
   system       desktop and system operations
@@ -256,6 +259,7 @@ You: /agents
 
 You: /tools
   read_file   Read a text file inside the project directory.   [safe] scope: project
+  web_search  Search the web for a query and return the results ... [sensitive] scope: network
 ```
 
 **A request picks its agent.** An explicit request wins — "use the developer
@@ -320,8 +324,47 @@ edited is never overwritten. To add your own agent, write a JSON file there:
 No code change is needed — CASPER picks it up on the next start.
 
 **What is not here yet.** The System agent has no tools, because the desktop
-tools arrive in the next milestone. There is no shell, no writing, no web
-search and no web fetch, and no agent may call another agent yet.
+tools arrive in the next milestone. There is no shell, no writing, and no
+agent may call another agent yet. Web **search** is here; **fetch** and
+summarising a fetched page are not.
+
+**Web search.** `web_search` is *sensitive*-tier: the owner approves every
+query, and the prompt names the exact query and what it costs.
+
+```
+[permission] the sensitive tool 'web_search' wants to run
+[permission] target: search for: python asyncio (basic, about 1 credit)
+Allow it? Type 'yes' to allow:
+```
+
+The search backend is configured in the system config file; the API key lives
+in the OS credential store and is read at call time, never in the config file
+and never in a log.
+
+```toml
+search_provider = "tavily"
+search_credential_name = "tavily"
+```
+
+With no `search_provider` set, the `web_search` tool is not registered and
+the Research agent has nothing it can call. The endpoint is fixed: the model
+supplies a query, never a URL, so the search tool cannot be used to reach an
+arbitrary host. A `search_base_url` setting may only name Tavily's own
+`https://api.tavily.com/search` endpoint — anything else is refused at
+startup rather than followed, so the API key cannot be sent to another host.
+
+**Search credits.** Tavily's free Researcher plan gives 1,000 credits a month,
+and a basic search costs one credit while an advanced one costs two. CASPER
+shows the estimated cost before it asks, records the actual count after, and
+tracks the running total per month (`/status` shows this session and this
+month). The account's own balance is reported separately from CASPER's
+observed count, and the two are never added together.
+
+**Keep pay-as-you-go disabled in your Tavily account dashboard.** CASPER
+spends only the free credits and never initiates billing, a subscription or a
+plan upgrade — but the free ceiling is only a ceiling while that switch is
+off. If the account reaches a paid limit, CASPER stops and says so rather
+than spending your money.
 
 **Not every model calls tools.** The free models behind the gateway differ:
 some emit a tool call, and some answer "I'll read the file now" and stop. If

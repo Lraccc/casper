@@ -160,6 +160,17 @@ class SystemConfig:
     #: The context window of the configured model, when the owner knows it.
     #: `None` means "not known", and no limit is enforced.
     model_context_size: int | None = None
+    #: Which search backend the `web_search` tool uses. Empty means no
+    #: backend is configured and the tool refuses to run.
+    search_provider: str = ""
+    #: The name of the search credential in the OS credential store. The key
+    #: itself is never in this file.
+    search_credential_name: str = "tavily"
+    #: The search backend's endpoint. It may only ever name Tavily's own
+    #: `/search` endpoint: the provider refuses anything else, so a stray
+    #: setting cannot send the API key to another host. The model never
+    #: supplies it.
+    search_base_url: str = ""
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> SystemConfig:
@@ -208,6 +219,9 @@ _SYSTEM_VALIDATORS: dict[str, Validator] = {
     "provider_credential_name": _as_str,
     "models": _as_model_table,
     "model_context_size": _as_optional_int,
+    "search_provider": _as_str,
+    "search_credential_name": _as_str,
+    "search_base_url": _as_str,
 }
 
 

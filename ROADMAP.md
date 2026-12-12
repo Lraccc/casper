@@ -36,10 +36,10 @@ No calendar estimates are given. A solo developer working part-time should expec
 | Phase 0 — Research and Architecture | **In Progress** — documentation, the stack decision and the v1 provider decision are complete; the Phase 0 voice audition and the remaining §12 decisions are outstanding. |
 | Phase 1 — Core Foundation | **In Progress** — core skeleton, config, logging, credentials, lifecycle, domain types, CLI and tests are implemented and passing. See §Phase 1 for the exact checklist state. |
 | Phase 2 — AI Intelligence | **In Progress** — the provider contract, the v1 adapter, the conversation engine, the system prompt, the Central Intelligence, the model router and the model registry are implemented and tested, and verified live against the OmniRoute gateway with the real credential. The agent-default and policy-filter signals arrived with Milestone 7. Outstanding: the cost tiebreak signal, which needs a paid provider. |
-| Phase 3 — Agent Ecosystem | **In Progress** — the agent definitions, the file-based registry, the selector, the tool definitions, the tool registry, the executor, the permission gate, the audit log, the orchestrator, the run limits, the run history, the four agent bundles and the `read_file` tool are implemented and tested, and verified live against the OmniRoute gateway (Milestone 7). Outstanding: the second batch of tools, which is Milestone 8. |
+| Phase 3 — Agent Ecosystem | **In Progress** — the agent definitions, the file-based registry, the selector, the tool definitions, the tool registry, the executor, the permission gate, the audit log, the orchestrator, the run limits, the run history, the four agent bundles and the `read_file` tool are implemented and tested, and verified live against the OmniRoute gateway (Milestone 7). The `web_search` tool and the Tavily search backend are implemented and tested (Milestone 8, Stage 1); live verification is blocked on a Tavily credential. Outstanding: the second batch of tools, which is Milestone 8. |
 | Phase 4 — Memory | **In Progress** — the long-term memory store, the write policy, retrieval and the context integration are implemented and verified (Milestone 4); conversation persistence, browsing, switching, search and plain-text export are implemented and verified (Milestone 6). The short-term working buffer, the UI hooks and the per-item privacy controls are outstanding. |
 | Phase 5 — Voice | Planned |
-| Phase 6 — Automation | Planned — the web-search slice (6.7), the fetch/extract slice of 6.7 and the basic injection defence (6.9) are all Milestone 8, and the system, desktop and developer tool sets follow. |
+| Phase 6 — Automation | In Progress — the web-search slice (6.7) and the basic injection defence (6.9) are implemented and tested (Milestone 8, Stage 1). The fetch/extract slice of 6.7, the system, desktop and developer tool sets, and the summarise slice of 6.7, are outstanding. |
 | Phase 7 — User Interface | Planned |
 | Phase 8 — Optimization and Expansion | Planned |
 
@@ -441,7 +441,7 @@ of tools, which are Milestone 8.
 
 ## Definition of Done
 
-- [ ] A request routed to the Research agent performs a search and returns a sourced answer. *(Milestone 8 — the search path is the `web_search` tool, the search backend, the research bundle, the SENSITIVE gate, the credit accounting and the audit trail.)*
+- [ ] A request routed to the Research agent performs a search and returns a sourced answer. *(Milestone 8, Stage 1 implements the search path — `web_search`, the Tavily backend, the research bundle, the SENSITIVE gate, the credit accounting and the audit trail — and it is covered by tests. The live check is blocked: no Tavily credential is in the OS keychain, and the owner must add one.)*
 - [x] A new agent is added by writing a definition file — no orchestrator or core code changes.
 - [x] An agent can only invoke tools on its allowlist; anything else is refused before reaching the executor.
 - [x] A tool call blocked by the permission gate returns an error the model can respond to, rather than aborting the run.
@@ -450,9 +450,9 @@ of tools, which are Milestone 8.
 - [x] Tests cover allowlist enforcement, permission denial, and the limit paths.
 
 **One item remains open**, and it is the only one: the Research agent's
-search is Milestone 8, and its live check needs a search credential in the
-OS keychain, which the owner must add. Every other Definition of Done item is
-met by Milestone 7.
+search is implemented and tested (Milestone 8, Stage 1), but its live check
+needs a Tavily credential in the OS keychain, which the owner must add. Every
+other Definition of Done item is met by Milestone 7.
 
 ## Potential Technical Challenges
 
@@ -609,9 +609,10 @@ enabled — see the write policy below.
 
 # Phase 6 — Automation
 
-**Status: Planned** — the web-search slice (6.7), the fetch/extract slice of
-6.7 and the basic injection defence (6.9) are all Milestone 8, and the system,
-desktop and developer tool sets follow.
+**Status: In Progress** — the web-search slice (6.7) and the basic injection
+defence (6.9) are implemented and tested (Milestone 8, Stage 1). The
+fetch/extract slice of 6.7, the system, desktop and developer tool sets, and
+the summarise slice of 6.7, are outstanding.
 
 ## Objectives
 
@@ -629,9 +630,9 @@ desktop and developer tool sets follow.
 | 6.4 | Audit log | Every decision — approved, denied, auto-approved, timed out — with tool, arguments, requesting agent, and timestamp. |
 | 6.5 | System tools | Launch and focus applications; read and write files within allowed paths; system status; volume and media control. |
 | 6.6 | Desktop automation | OS accessibility APIs first, coordinate clicking as fallback; structured results over screenshots. |
-| 6.7 | Web intelligence tools | Search, fetch, extract readable text, and summarize with source attribution. Retrieved content is treated as data, never instructions. The MVP's search slice lands here: a separate tool with its own permission class, because the v1 provider adapter assumes no built-in web search tool (D9). The search backend and its credential are decided in this phase. |
+| 6.7 | Web intelligence tools | Search, fetch, extract readable text, and summarize with source attribution. Retrieved content is treated as data, never instructions. The MVP's search slice lands here: a separate tool with its own permission class, because the v1 provider adapter assumes no built-in web search tool (D9). The search backend and its credential are decided in this phase. **Partly done (Milestone 8, Stage 1):** the search slice is implemented — `web_search` (SENSITIVE), the Tavily backend behind a replaceable search boundary, the credential in the OS keychain, the credit accounting (estimate before approval, actual after, monthly tracking), the fixed endpoint (a configured `search_base_url` may only name Tavily's own `/search`), and the research agent wired to it. The summarise slice is outstanding. |
 | 6.8 | Developer tools | Scoped shell execution, filesystem access within project boundaries, Git read operations, build/test invocation. |
-| 6.9 | Injection defence | Sanitize and mark retrieved web/file content as untrusted; verify that untrusted content cannot cause tool calls on its own. |
+| 6.9 | Injection defence | Sanitize and mark retrieved web/file content as untrusted; verify that untrusted content cannot cause tool calls on its own. **Partly done (Milestone 8, Stage 1):** the fence and its notice live in `casper/core/untrusted.py`, shared by the orchestrator and the tools; the fence markers are neutralised inside the body, so content cannot close a fence it does not own; and the basic adversarial suite for search results is in `tests/test_search.py`. The expanded suite (Stage 5) is outstanding. |
 | 6.10 | Background and scheduled tasks | If approved (open question 9 in [ARCHITECTURE.md](ARCHITECTURE.md) §12): a scheduler for owner-defined recurring tasks, with the same permission rules. |
 | 6.11 | Local API surface | If approved (open question 11): a local, authenticated HTTP/MCP surface so external tools can reach CASPER. Off by default. |
 

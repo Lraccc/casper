@@ -186,7 +186,7 @@ critical tier always asks, naming the exact target, whatever you said last
 time. A timeout is a refusal, never a yes, and a refusal is recoverable — the
 run continues and the model reports what it could not do.
 
-One tool ships. It is a local, read-only `read_file`, scoped to the
+Two tools ship. The first is a local, read-only `read_file`, scoped to the
 project directory. It resolves the path before it reads anything, so `..` and a
 symlink out of the project fail the same check; it never reads `.env`, private
 keys or credential files; and it refuses a file that is too big rather than
@@ -194,15 +194,30 @@ truncating it silently. What a tool returns is fenced and labelled as data
 before it goes back to the model, so a file that tries to give orders is
 something the model *reads*, not something it *obeys*.
 
-The web tools arrive with the next milestone: there is no web search and no
-web fetch yet.
+The second is `web_search`, and it is the first tool that reaches the network.
+It is sensitive-tier: you approve every query, and the prompt shows the exact
+query and what it will cost you. The search backend sits behind its own boundary
+— the model supplies a query and never a URL, so the tool cannot be pointed at
+an arbitrary host, and the endpoint you may configure is restricted to Tavily's
+own `/search`, so the key cannot be sent to another host either — and the API
+key lives in the OS credential store, read at call time and never written to a
+config file, a log, or the audit trail. A search
+result is web content: it is fenced as untrusted data, it cannot close the
+fence it does not own, and it never authorises another tool call.
+
+A search spends a credit, so the cost is part of the decision: the prompt says
+how many credits the search will cost before you approve it, the actual count
+is recorded afterwards, and the running total is kept per month. The account's
+own balance is reported separately from what CASPER observed, and the two are
+never added together. If the free credits run out, the search stops and says
+so; CASPER never turns on paid usage for you.
 
 Agents and tools are declarative files. The four built-in bundles are written to
 `<data_dir>/agents/` on first run and you can edit them; adding an agent is
 adding a file, with no code change. `/agents` and `/tools` show what is there.
 
-What does *not* exist yet: voice, summarising a fetched page, shell
-access, desktop control, and writing. The System agent is declared but holds
+What does *not* exist yet: voice, web fetch, summarising a fetched
+page, shell access, desktop control, and writing. The System agent is declared but holds
 no tools, because its tools arrive in the next milestone. No agent may call
 another agent yet. CASPER's system prompt says plainly what it can and cannot
 do, rather than letting the model imply otherwise.

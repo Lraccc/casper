@@ -10,14 +10,18 @@ from .definition import ToolDefinition
 from .executor import MAX_OUTPUT_CHARS, ToolExecutor, ToolHandler
 from .files import FileAccessError, read_file, read_file_tool
 from .registry import ToolRegistry
+from .search import SearchError, web_search, web_search_tool
 
 __all__ = [
     "MAX_OUTPUT_CHARS",
     "FileAccessError",
+    "SearchError",
     "ToolDefinition",
     "ToolExecutor",
     "ToolHandler",
     "ToolRegistry",
     "read_file",
     "read_file_tool",
+    "web_search",
+    "web_search_tool",
 ]

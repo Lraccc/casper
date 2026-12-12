@@ -107,6 +107,57 @@ class TestBuildingTheRegistries:
         registry = _build_tools(SystemConfig())
         assert registry.require("read_file").scope == "project"
 
+    def test_the_search_tool_is_registered_when_a_provider_is_configured(self):
+        config = SystemConfig(search_provider="tavily")
+        registry = _build_tools(config)
+        assert "web_search" in registry.names()
+
+    def test_no_search_tool_without_a_configured_provider(self):
+        """No search backend configured means no search tool."""
+        registry = _build_tools(SystemConfig())
+        assert "web_search" not in registry.names()
+
+    def test_an_unknown_search_provider_is_refused(self):
+        """A misconfigured backend must not break the startup."""
+        registry = _build_tools(SystemConfig(search_provider="nope"))
+        assert "web_search" not in registry.names()
+
+    def test_a_foreign_search_endpoint_is_refused(self, capsys):
+        """The endpoint may only ever name Tavily's own `/search`."""
+        registry = _build_tools(
+            SystemConfig(
+                search_provider="tavily",
+                search_base_url="http://169.254.169.254/latest/meta-data",
+            )
+        )
+        assert "web_search" not in registry.names()
+        assert "search backend is not usable" in capsys.readouterr().err
+
+    def test_the_configured_tavily_endpoint_is_accepted(self):
+        """Naming Tavily's own endpoint is what the setting is for."""
+        registry = _build_tools(
+            SystemConfig(
+                search_provider="tavily",
+                search_base_url="https://api.tavily.com/search",
+            )
+        )
+        assert "web_search" in registry.names()
+
+    def test_the_search_tool_is_sensitive_and_scoped_to_the_network(self):
+        registry = _build_tools(SystemConfig(search_provider="tavily"))
+        tool = registry.require("web_search")
+        assert tool.tier is PermissionTier.SENSITIVE
+        assert tool.scope == "network"
+
+    async def test_the_search_tool_names_the_exact_query_and_its_cost(self):
+        """The owner is asked what will be searched, and what it costs."""
+        registry = _build_tools(SystemConfig(search_provider="tavily"))
+        tool = registry.require("web_search")
+        assert tool.target_detail is not None
+        assert tool.target_detail({"query": "python asyncio"}) == (
+            "search for: python asyncio (basic, about 1 credit)"
+        )
+
 
 class TestTheApprovalPrompt:
     async def test_yes_allows_the_tool(self, monkeypatch, capsys):

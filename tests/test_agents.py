@@ -183,10 +183,10 @@ class TestTheBuiltInBundles:
         general = next(a for a in builtin_agents() if a.name == "general")
         assert general.allows("read_file")
 
-    def test_the_research_agent_has_no_tools_yet(self):
-        """The web tools arrive in Milestone 8."""
+    def test_the_research_agent_may_search_the_web(self):
+        """Milestone 8 gives the research agent the search tool."""
         research = next(a for a in builtin_agents() if a.name == "research")
-        assert research.tools == ()
+        assert research.allows("web_search")
 
     def test_the_system_agent_has_no_tools_yet(self):
         """The system tools arrive in a later milestone."""
