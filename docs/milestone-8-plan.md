@@ -1,7 +1,7 @@
 # Milestone 8 — Web Intelligence & System Tools
 ## Implementation Plan
 
-> **Status: Stage 1 IMPLEMENTED (Tavily search).**  
+> **Status: Stages 1 AND 2 IMPLEMENTED (Tavily search, then `web_fetch`).**  
 > The search provider is **Tavily Search API**. The unapproved Brave Stage 1
 > code in the working tree was **replaced, not extended** — no Brave-specific
 > code survives.  
@@ -16,6 +16,30 @@
 > explicitly as its own stop — no retry, no depth change, no paid path — and
 > the configurable `search_base_url` can no longer point anywhere except
 > Tavily's own `/search` endpoint (redirects are not followed either).
+>
+> **Follow-up after the owner's Stage 2 review — the DNS-rebinding amendment.**
+> The owner's review required that the connection be *pinned* to an address
+> that was already validated, rather than re-resolving the hostname at connect
+> time. The implementation therefore rewrites the request URL to the validated
+> address and keeps the hostname in the `Host` header and the TLS server name,
+> so the hostname is resolved exactly once. Redirects are disabled in the HTTP
+> client and followed by CASPER, with each hop re-validated; the body is
+> streamed under the byte cap rather than downloaded whole; `allow_http` stays
+> off in production and in every test.
+>
+> **Follow-up after the owner's Stage 2 review — the TLS clarification.**
+> The owner asked for proof that the certificate is checked against the
+> *hostname* rather than the pinned address, and that the verification cannot
+> be switched off. Both hold: the TLS server name is the hostname, and it is
+> the same name the certificate must match; the client is built without a
+> `verify` of its own, so it takes httpcore's own verifying context
+> (`check_hostname=True`, `CERT_REQUIRED`) — truststore on Windows. The proof
+> is a **real TLS handshake** against a local server with throwaway test
+> certificates: the right name is accepted, a different host is refused, a
+> certificate issued for the pinned address is refused, and an untrusted
+> authority is refused. The same cases run against the production trust
+> context. A mutation check confirms the tests are not vacuous: removing the
+> SNI extension makes seven of them fail with "IP address mismatch".
 >
 > **Live verification is BLOCKED:** it needs a Tavily API key in the OS
 > keychain under the name `tavily`, which the owner must add themselves.
@@ -548,8 +572,8 @@ search_base_url = "https://api.tavily.com/search"
 19. ❌ **Local API (Q11)** — deferred.
 20. ❌ **Store encryption (Q14)** — deferred.
 
-**Remaining action:** the owner reviews the Stage 1 results and approves Stage 2.
+**Remaining action:** the owner reviews the Stage 2 results and approves Stage 3.
 
 ---
 
-*Plan revised for Tavily with the owner's five final refinements. Stage 1 implemented and tested; awaiting the owner's review of the Stage 1 results.*
+*Plan revised for Tavily with the owner's five final refinements. Stage 1 and Stage 2 implemented and tested; awaiting the owner's review of the Stage 2 results.*

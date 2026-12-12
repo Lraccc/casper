@@ -101,7 +101,7 @@ class TestBuildingTheRegistries:
 
     def test_the_tools_are_registered(self):
         registry = _build_tools(SystemConfig())
-        assert registry.names() == ("read_file",)
+        assert registry.names() == ("read_file", "web_fetch")
 
     def test_the_read_file_tool_is_scoped_to_the_project(self):
         registry = _build_tools(SystemConfig())

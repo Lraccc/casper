@@ -186,7 +186,7 @@ critical tier always asks, naming the exact target, whatever you said last
 time. A timeout is a refusal, never a yes, and a refusal is recoverable — the
 run continues and the model reports what it could not do.
 
-Two tools ship. The first is a local, read-only `read_file`, scoped to the
+Three tools ship. The first is a local, read-only `read_file`, scoped to the
 project directory. It resolves the path before it reads anything, so `..` and a
 symlink out of the project fail the same check; it never reads `.env`, private
 keys or credential files; and it refuses a file that is too big rather than
@@ -212,12 +212,26 @@ own balance is reported separately from what CASPER observed, and the two are
 never added together. If the free credits run out, the search stops and says
 so; CASPER never turns on paid usage for you.
 
+The third is `web_fetch`, which retrieves one page you name and returns its
+readable text. It is sensitive-tier too, and the prompt names the exact URL.
+Because the model supplies a URL, the tool carries the SSRF protection: only
+`https:` is allowed, the hostname is resolved and every address it resolves to
+must be globally routable — loopback, private, link-local and reserved ranges
+are refused — and the connection is then pinned to the address that was checked,
+so a second DNS answer cannot move the request somewhere else. The certificate
+is still checked against the hostname you approved, not against the address the
+connection happened to use, and that check is never switched off. Every redirect
+is checked the same way, at most five of them, and the page is read with a size
+cap and a time limit. The text that comes back is fenced as untrusted data, so
+a page that tries to give orders is something the model *reads*, not something
+it *obeys*.
+
 Agents and tools are declarative files. The four built-in bundles are written to
 `<data_dir>/agents/` on first run and you can edit them; adding an agent is
 adding a file, with no code change. `/agents` and `/tools` show what is there.
 
-What does *not* exist yet: voice, web fetch, summarising a fetched
-page, shell access, desktop control, and writing. The System agent is declared but holds
+What does *not* exist yet: voice, summarising a fetched page, shell
+access, desktop control, and writing. The System agent is declared but holds
 no tools, because its tools arrive in the next milestone. No agent may call
 another agent yet. CASPER's system prompt says plainly what it can and cannot
 do, rather than letting the model imply otherwise.

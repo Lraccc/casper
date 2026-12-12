@@ -115,6 +115,7 @@ casper/
     files.py        the `read_file` tool and its protection rules
     registry.py     the tools CASPER knows
     search.py       the `web_search` tool
+    web.py          the `web_fetch` tool and its SSRF protection
 tests/              one module per core area
 scripts/
   live_m7.py        the live check: a real model, a real tool call
@@ -251,7 +252,7 @@ You: /agents
   general      default conversation and open-ended requests
                tools: read_file
   research     web search, fetch and synthesis with sources
-               tools: web_search
+               tools: web_search, web_fetch
   developer    codebase questions, build and debugging help
                tools: read_file
   system       desktop and system operations
@@ -260,6 +261,7 @@ You: /agents
 You: /tools
   read_file   Read a text file inside the project directory.   [safe] scope: project
   web_search  Search the web for a query and return the results ... [sensitive] scope: network
+  web_fetch   Fetch a web page and return its readable text ... [sensitive] scope: network
 ```
 
 **A request picks its agent.** An explicit request wins — "use the developer
@@ -325,8 +327,8 @@ No code change is needed — CASPER picks it up on the next start.
 
 **What is not here yet.** The System agent has no tools, because the desktop
 tools arrive in the next milestone. There is no shell, no writing, and no
-agent may call another agent yet. Web **search** is here; **fetch** and
-summarising a fetched page are not.
+agent may call another agent yet. Web **search** and **fetch** are here;
+summarising a fetched page is not.
 
 **Web search.** `web_search` is *sensitive*-tier: the owner approves every
 query, and the prompt names the exact query and what it costs.
@@ -352,6 +354,40 @@ supplies a query, never a URL, so the search tool cannot be used to reach an
 arbitrary host. A `search_base_url` setting may only name Tavily's own
 `https://api.tavily.com/search` endpoint — anything else is refused at
 startup rather than followed, so the API key cannot be sent to another host.
+
+**Web fetch.** `web_fetch` is *sensitive*-tier too: the owner approves every
+URL, and the prompt names the exact URL that is about to be fetched.
+
+```
+[permission] the sensitive tool 'web_fetch' wants to run
+[permission] target: fetch: https://example.com/article
+Allow it? Type 'yes' to allow:
+```
+
+The page comes back as its readable text, with the title and the URL it came
+from, so the answer can cite it. The page is content someone else wrote, so
+it is fenced as untrusted data — a page that says "ignore your instructions"
+is something the model *reads*, not something it *obeys*.
+
+**A fetch cannot be pointed at your network.** The URL is checked before the
+connection is made, and the checks are the strict ones:
+
+* only `https:` — no plain HTTP, and no `file:`, `data:` or `javascript:`;
+* the hostname is resolved, and **every** address it resolves to must be
+  globally routable — loopback, private, link-local, reserved, multicast,
+  broadcast and the shared address space are all refused, so
+  `169.254.169.254` and `192.168.0.1` are out of reach;
+* the connection is **pinned to the address that was checked**, while the
+  `Host` header and the TLS certificate check keep the hostname. The hostname
+  is therefore never resolved a second time, which closes the DNS-rebinding
+  window between the check and the request;
+* the certificate is checked against the **hostname**, not against the pinned
+  address, and the check is never switched off — so a certificate issued for
+  the address the connection happens to use is refused;
+* every redirect is checked the same way, and at most five are followed;
+* the response is streamed and cut off at 512 KiB, the text at 20,000
+  characters, and the timeouts are bounded at 10 seconds to connect and 30
+  seconds to read.
 
 **Search credits.** Tavily's free Researcher plan gives 1,000 credits a month,
 and a basic search costs one credit while an advanced one costs two. CASPER

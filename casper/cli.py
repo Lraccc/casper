@@ -56,6 +56,7 @@ from .tools.executor import ToolExecutor
 from .tools.files import read_file_tool
 from .tools.registry import ToolRegistry
 from .tools.search import web_search_tool
+from .tools.web import MAX_CONNECT_TIMEOUT_SECONDS, MAX_READ_TIMEOUT_SECONDS, web_fetch_tool
 
 logger = logging.getLogger("casper.cli")
 
@@ -300,6 +301,14 @@ def _build_tools(
     provider = _build_search_provider(config, tracker)
     if provider is not None:
         registry.register(web_search_tool(provider))
+
+    # The fetch timeouts are bounded by the tool itself: a configured
+    # provider timeout may lower them, never raise them.
+    connect = min(config.provider_timeout_seconds, MAX_CONNECT_TIMEOUT_SECONDS)
+    read = min(config.provider_timeout_seconds, MAX_READ_TIMEOUT_SECONDS)
+    registry.register(
+        web_fetch_tool(connect_timeout=connect, read_timeout=read)
+    )
 
     return registry
 
