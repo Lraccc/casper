@@ -109,6 +109,33 @@ def _as_positive(value: Any, key: str) -> float:
     return number
 
 
+def _as_optional_int(value: Any, key: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(f"{key} must be an integer, got {type(value).__name__}")
+    return value
+
+
+def _as_model_table(value: Any, key: str) -> dict[str, str]:
+    """A table of model assignments, e.g. `[models] coding = "vendor/code"`.
+
+    The keys are task categories and the values are model identifiers. The
+    keys are not checked against a fixed list: a category the router does not
+    know about is still a valid assignment.
+    """
+    if not isinstance(value, dict):
+        raise ConfigError(f"{key} must be a table, got {type(value).__name__}")
+    assignments: dict[str, str] = {}
+    for name, model in value.items():
+        if not isinstance(name, str) or not isinstance(model, str):
+            raise ConfigError(f"{key}.{name} must be a model identifier string")
+        if not model.strip():
+            raise ConfigError(f"{key}.{name} must not be empty")
+        assignments[name] = model
+    return assignments
+
+
 # --------------------------------------------------------------------------
 # system config
 # --------------------------------------------------------------------------
@@ -128,6 +155,11 @@ class SystemConfig:
     provider_base_url: str = "http://127.0.0.1:20128/v1"
     provider_model: str = ""
     provider_credential_name: str = "omniroute"
+    #: Task-specific model assignments, e.g. `{"coding": "vendor/code-model"}`.
+    models: dict[str, str] = field(default_factory=dict)
+    #: The context window of the configured model, when the owner knows it.
+    #: `None` means "not known", and no limit is enforced.
+    model_context_size: int | None = None
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> SystemConfig:
@@ -151,7 +183,11 @@ class SystemConfig:
         if not path.exists():
             return cls()
         try:
-            raw = tomllib.loads(path.read_text(encoding="utf-8"))
+            text = path.read_text(encoding="utf-8-sig")
+        except OSError as exc:
+            raise ConfigError(f"could not read {path}: {exc}") from exc
+        try:
+            raw = tomllib.loads(text)
         except tomllib.TOMLDecodeError as exc:
             raise ConfigError(f"{path} is not valid TOML: {exc}") from exc
         except OSError as exc:
@@ -170,6 +206,8 @@ _SYSTEM_VALIDATORS: dict[str, Validator] = {
     "provider_base_url": _as_str,
     "provider_model": _as_str,
     "provider_credential_name": _as_str,
+    "models": _as_model_table,
+    "model_context_size": _as_optional_int,
 }
 
 

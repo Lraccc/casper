@@ -298,6 +298,17 @@ class TestSystemPrompt:
             assert trait in SYSTEM_PROMPT
 
     def test_the_prompt_does_not_claim_unimplemented_capabilities(self):
-        """The prompt must not promise tools, memory, voice or file access."""
-        assert "no tools" in SYSTEM_PROMPT
-        assert "no memory between sessions" in SYSTEM_PROMPT
+        """The prompt must not promise voice, web access or a shell."""
+        assert "no voice" in SYSTEM_PROMPT
+        assert "no web access" in SYSTEM_PROMPT
+        assert "no shell" in SYSTEM_PROMPT
+
+    def test_the_prompt_states_the_capabilities_that_do_exist(self):
+        """Milestone 7 gives CASPER a tool; the prompt must say so."""
+        assert "read text files inside the project directory" in SYSTEM_PROMPT
+        assert "no tools" not in SYSTEM_PROMPT
+
+    def test_the_prompt_describes_memory_as_a_real_capability(self):
+        """Memory exists now, so the prompt must not deny it."""
+        assert "no memory between sessions" not in SYSTEM_PROMPT
+        assert "remember information" in SYSTEM_PROMPT

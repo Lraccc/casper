@@ -22,6 +22,7 @@ from casper.core.lifecycle import Health
 from casper.core.logging import MASK
 from casper.core.models import Message, Role
 from casper.providers.base import Capability
+from casper.providers.events import EventKind, ProviderEvent, ToolSchema
 from casper.providers.openai_compat import (
     OpenAICompatibleProvider,
     ProviderSettings,
@@ -44,18 +45,43 @@ class FakeStream:
 
 
 class FakeDelta:
-    def __init__(self, content):
+    def __init__(self, content, tool_calls=None):
         self.content = content
+        self.tool_calls = tool_calls
 
 
 class FakeChoice:
-    def __init__(self, content):
-        self.delta = FakeDelta(content)
+    def __init__(self, content, tool_calls=None):
+        self.delta = FakeDelta(content, tool_calls)
 
 
 class FakeChunk:
-    def __init__(self, content):
-        self.choices = [FakeChoice(content)]
+    def __init__(self, content, tool_calls=None, usage=None, model="probe/model"):
+        self.choices = [FakeChoice(content, tool_calls)]
+        self.usage = usage
+        self.model = model
+
+
+class FakeFunction:
+    def __init__(self, name=None, arguments=None):
+        self.name = name
+        self.arguments = arguments
+
+
+class FakeToolCallFragment:
+    """One fragment of a streamed tool call."""
+
+    def __init__(self, index=0, call_id=None, name=None, arguments=None):
+        self.index = index
+        self.id = call_id
+        self.function = FakeFunction(name, arguments)
+
+
+class FakeUsage:
+    def __init__(self, prompt=0, completion=0, total=0):
+        self.prompt_tokens = prompt
+        self.completion_tokens = completion
+        self.total_tokens = total
 
 
 class FakeModels:
@@ -462,3 +488,229 @@ class TestModelsAndHealth:
         caps = await provider.capabilities()
         assert Capability.STREAMING in caps
         assert Capability.TOOLS not in caps
+
+
+class TestProviderEvents:
+    """The event contract the orchestrator speaks (D24)."""
+
+    async def _events(self, provider, chunks, **kwargs):
+        provider._client = FakeClient(FakeCompletions(chunks=chunks))
+        return [
+            event
+            async for event in provider.complete_events(
+                [Message(role=Role.USER, content="hi")], **kwargs
+            )
+        ]
+
+    async def test_text_becomes_text_events(self):
+        provider, _, _ = make_provider(None)
+        events = await self._events(provider, [FakeChunk("Hel"), FakeChunk("lo")])
+        assert [event.kind for event in events] == [
+            EventKind.TEXT,
+            EventKind.TEXT,
+        ]
+        assert [event.text for event in events] == ["Hel", "lo"]
+
+    async def test_chunks_without_choices_are_skipped(self):
+        provider, _, _ = make_provider(None)
+        empty = FakeChunk(None)
+        empty.choices = []
+        events = await self._events(provider, [empty, FakeChunk("ok")])
+        assert [event.text for event in events] == ["ok"]
+
+    async def test_tool_call_fragments_are_reassembled(self):
+        """The arguments arrive in pieces and must arrive as one call."""
+        provider, _, _ = make_provider(None)
+        events = await self._events(
+            provider,
+            [
+                FakeChunk(
+                    None,
+                    tool_calls=[
+                        FakeToolCallFragment(
+                            0, call_id="call_1", name="read_file", arguments='{"pa'
+                        )
+                    ],
+                ),
+                FakeChunk(
+                    None,
+                    tool_calls=[
+                        FakeToolCallFragment(0, arguments='th": "a.py"}')
+                    ],
+                ),
+            ],
+        )
+
+        calls = [e.tool_call for e in events if e.kind is EventKind.TOOL_CALL]
+        assert len(calls) == 1
+        assert calls[0].call_id == "call_1"
+        assert calls[0].name == "read_file"
+        assert calls[0].arguments == {"path": "a.py"}
+        assert calls[0].parse_error is None
+
+    async def test_several_tool_calls_yield_several_events(self):
+        provider, _, _ = make_provider(None)
+        events = await self._events(
+            provider,
+            [
+                FakeChunk(
+                    None,
+                    tool_calls=[
+                        FakeToolCallFragment(
+                            0, call_id="a", name="one", arguments="{}"
+                        ),
+                        FakeToolCallFragment(
+                            1, call_id="b", name="two", arguments="{}"
+                        ),
+                    ],
+                )
+            ],
+        )
+        calls = [e.tool_call for e in events if e.kind is EventKind.TOOL_CALL]
+        assert [c.name for c in calls] == ["one", "two"]
+
+    async def test_malformed_arguments_are_reported_not_raised(self):
+        provider, _, _ = make_provider(None)
+        events = await self._events(
+            provider,
+            [
+                FakeChunk(
+                    None,
+                    tool_calls=[
+                        FakeToolCallFragment(
+                            0, call_id="a", name="read_file", arguments="{not json"
+                        )
+                    ],
+                )
+            ],
+        )
+        call = next(e.tool_call for e in events if e.kind is EventKind.TOOL_CALL)
+        assert call.arguments == {}
+        assert "not valid JSON" in call.parse_error
+
+    async def test_usage_is_captured(self):
+        provider, _, _ = make_provider(None)
+        events = await self._events(
+            provider,
+            [
+                FakeChunk("ok"),
+                FakeChunk(None, usage=FakeUsage(4, 43, 47)),
+            ],
+        )
+        usage = next(e.usage for e in events if e.kind is EventKind.USAGE)
+        assert (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens) == (
+            4,
+            43,
+            47,
+        )
+
+    async def test_the_real_model_id_is_carried(self):
+        """The provider reports which model answered; it is not the one asked for."""
+        provider, _, _ = make_provider(None)
+        events = await self._events(
+            provider, [FakeChunk("ok", model="real/model")]
+        )
+        assert events[0].model == "real/model"
+
+    async def test_usage_is_requested(self):
+        provider, _, _ = make_provider(None)
+        completions = FakeCompletions(chunks=[FakeChunk("ok")])
+        provider._client = FakeClient(completions)
+
+        async for _ in provider.complete_events(
+            [Message(role=Role.USER, content="hi")]
+        ):
+            pass
+
+        assert completions.calls[0]["stream_options"] == {"include_usage": True}
+
+    async def test_tools_are_sent_as_schemas(self):
+        provider, _, _ = make_provider(None)
+        completions = FakeCompletions(chunks=[FakeChunk("ok")])
+        provider._client = FakeClient(completions)
+
+        async for _ in provider.complete_events(
+            [Message(role=Role.USER, content="hi")],
+            tools=[
+                ToolSchema(
+                    name="read_file",
+                    description="read a file",
+                    parameters={"type": "object", "properties": {}},
+                )
+            ],
+        ):
+            pass
+
+        sent = completions.calls[0]["tools"]
+        assert sent[0]["type"] == "function"
+        assert sent[0]["function"]["name"] == "read_file"
+
+    async def test_no_tools_means_no_tool_key(self):
+        provider, _, _ = make_provider(None)
+        completions = FakeCompletions(chunks=[FakeChunk("ok")])
+        provider._client = FakeClient(completions)
+
+        async for _ in provider.complete_events(
+            [Message(role=Role.USER, content="hi")]
+        ):
+            pass
+
+        assert "tools" not in completions.calls[0]
+
+    async def test_complete_still_yields_plain_text(self):
+        """The text-only contract keeps its exact meaning."""
+        provider, _, _ = make_provider(None)
+        provider._client = FakeClient(
+            FakeCompletions(
+                chunks=[
+                    FakeChunk(
+                        None,
+                        tool_calls=[
+                            FakeToolCallFragment(
+                                0, call_id="a", name="read_file", arguments="{}"
+                            )
+                        ],
+                    ),
+                    FakeChunk("done"),
+                ]
+            )
+        )
+
+        out = [
+            text
+            async for text in provider.complete(
+                [Message(role=Role.USER, content="hi")]
+            )
+        ]
+        assert out == ["done"]
+
+    async def test_a_tool_call_message_is_sent_with_its_id(self):
+        """The provider needs the call id back with the result."""
+        from casper.core.models import ToolCall
+
+        provider, _, _ = make_provider(None)
+        completions = FakeCompletions(chunks=[FakeChunk("ok")])
+        provider._client = FakeClient(completions)
+
+        async for _ in provider.complete(
+            [
+                Message(
+                    role=Role.ASSISTANT,
+                    content="",
+                    tool_calls=(
+                        ToolCall(
+                            call_id="call_1",
+                            name="read_file",
+                            arguments={"path": "a.py"},
+                            agent="general",
+                        ),
+                    ),
+                ),
+                Message(role=Role.TOOL, content="contents", tool_call_id="call_1"),
+            ]
+        ):
+            pass
+
+        sent = completions.calls[0]["messages"]
+        assert sent[0]["tool_calls"][0]["id"] == "call_1"
+        assert sent[1]["tool_call_id"] == "call_1"

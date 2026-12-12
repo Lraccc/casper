@@ -16,6 +16,7 @@ import pytest
 from casper.core.logging import (
     MASK,
     clear_secrets,
+    close_handlers,
     configure_logging,
     correlated,
     redact,
@@ -116,3 +117,25 @@ class TestStructuredLogging:
         output = log_stream.getvalue()
         assert "suppressed" not in output
         assert "kept" in output
+
+    def test_the_log_file_is_released_when_the_handlers_close(self, tmp_path):
+        """On Windows an open log file stays locked, so it must be closed."""
+        log_file = tmp_path / "casper.log"
+        configure_logging("info", log_file=log_file, stream=io.StringIO())
+        logging.getLogger("casper.test").info("to disk")
+
+        close_handlers(logging.getLogger("casper"))
+
+        # The file can be renamed only when nothing holds it open.
+        renamed = tmp_path / "renamed.log"
+        log_file.rename(renamed)
+        assert renamed.exists()
+
+    def test_reconfiguring_closes_the_previous_handlers(self, tmp_path):
+        first = tmp_path / "first.log"
+        configure_logging("info", log_file=first, stream=io.StringIO())
+        configure_logging("info", log_file=tmp_path / "second.log", stream=io.StringIO())
+
+        renamed = tmp_path / "first-renamed.log"
+        first.rename(renamed)
+        assert renamed.exists()

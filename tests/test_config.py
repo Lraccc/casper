@@ -49,6 +49,54 @@ class TestSystemConfig:
         with pytest.raises(ConfigError, match="provider_timeout_seconds"):
             SystemConfig.from_dict({"provider_timeout_seconds": 0})
 
+    def test_a_byte_order_mark_is_tolerated(self, tmp_path):
+        """Windows editors write a BOM; it must not break the config."""
+        path = tmp_path / "config.toml"
+        path.write_bytes('log_level = "debug"\n'.encode("utf-8-sig"))
+        config = SystemConfig.load(path)
+        assert config.log_level == "debug"
+
+
+class TestModelConfiguration:
+    """The `[models]` table: task-specific model assignments."""
+
+    def test_a_model_table_is_read(self):
+        config = SystemConfig.from_dict({"models": {"coding": "vendor/coder"}})
+        assert config.models == {"coding": "vendor/coder"}
+
+    def test_an_empty_model_table_is_allowed(self):
+        config = SystemConfig.from_dict({"models": {}})
+        assert config.models == {}
+
+    def test_a_model_table_must_be_a_table(self):
+        with pytest.raises(ConfigError, match="models must be a table"):
+            SystemConfig.from_dict({"models": "vendor/coder"})
+
+    def test_an_empty_assignment_is_refused(self):
+        with pytest.raises(ConfigError, match="must not be empty"):
+            SystemConfig.from_dict({"models": {"coding": "  "}})
+
+    def test_a_non_string_assignment_is_refused(self):
+        with pytest.raises(ConfigError, match="must be a model identifier string"):
+            SystemConfig.from_dict({"models": {"coding": 3}})
+
+    def test_an_unknown_category_is_allowed(self):
+        """Categories are extensible; the config does not close the set."""
+        config = SystemConfig.from_dict({"models": {"cooking": "vendor/chef"}})
+        assert config.models["cooking"] == "vendor/chef"
+
+    def test_the_context_size_is_read(self):
+        config = SystemConfig.from_dict({"model_context_size": 32000})
+        assert config.model_context_size == 32000
+
+    def test_an_unknown_context_size_is_allowed(self):
+        config = SystemConfig.from_dict({"model_context_size": None})
+        assert config.model_context_size is None
+
+    def test_a_bad_context_size_names_the_key(self):
+        with pytest.raises(ConfigError, match="model_context_size must be an integer"):
+            SystemConfig.from_dict({"model_context_size": "big"})
+
 
 class TestUserSettings:
     def test_missing_file_yields_defaults(self, tmp_path):

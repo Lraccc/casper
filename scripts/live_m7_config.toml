@@ -1,0 +1,10 @@
+# The live Milestone 7 check: the local OmniRoute gateway.
+#
+# The model is pinned, because `auto/best-chat` routes each request to a
+# different free model and they do not all call tools. The credential is
+# NOT here: it is read from the OS credential store at call time.
+provider_base_url = "http://127.0.0.1:20128/v1"
+provider_model = "gemini/gemini-3.1-flash-lite"
+provider_credential_name = "omniroute"
+provider_timeout_seconds = 180
+provider_max_retries = 1

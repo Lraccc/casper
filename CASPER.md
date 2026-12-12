@@ -163,11 +163,54 @@ Any AI coding agent working on this project should:
 
 ## 12. Project Status
 
-**Current phase:** Phase 2 — AI Intelligence. Phase 1 (Core Foundation) is complete.
+**Current phase:** Phase 4 — Memory, with Phase 3 (Agent Ecosystem) now in progress. Phase 1 (Core Foundation) is complete; Phase 2 (AI Intelligence), Phase 3 (Agent Ecosystem) and Phase 4 (Memory) are in progress.
 
 The documentation foundation exists and the Phase 1 core runtime is implemented and tested: lifecycle, configuration, credential storage, structured logging with redaction, the domain types, the error taxonomy and the `casper` command. The Phase 2 conversation slice is also in place and verified live against the local gateway: the provider adapter, the credential store that reads the gateway's own keychain entry, the conversation engine that holds a session's context, CASPER's system prompt, and an interactive `casper` session that answers and remembers what you said.
 
-What does *not* exist yet: memory that survives a session, voice, tools, web access, and automation. CASPER's system prompt says so plainly rather than letting the model imply otherwise.
+The Phase 4 slice is in place too: a local SQLite store of durable memories, a write policy that saves only what you explicitly ask it to, keyword retrieval that surfaces relevant memories as background context, and `/memory` commands to list, search, add, delete and clear them. A memory survives a restart; a credential never enters the store.
+
+The conversation transcript is in place as well: it is saved in its own file, apart from the memory store, and a session resumes the conversation it was last in. You can list what you have talked about, switch to an earlier conversation, search for one by what was said, and export it as plain text. Two conversations never mix.
+
+One limitation is on the record: the transcript file is plain, unencrypted SQLite. Anything that can read your files can read what you said. It is documented in [ARCHITECTURE.md](ARCHITECTURE.md) D23 and tracked as ROADMAP.md task 8.12, and encrypting it needs a key-management decision rather than a quiet side change. Until then you can export it, delete it, or turn the recording off.
+
+The Phase 2 routing slice is in place as well: a central intelligence that classifies what you asked for, a model router that picks a model from your configuration and says why, a registry that records what is *verified* about a model rather than what is merely assumed, and `/models`, `/route` and `/model` commands so the choice is always visible to you. One model is still enough; CASPER tells you when it falls back to the default.
+
+**The Phase 3 agent ecosystem is in place and verified live against the gateway.**
+CASPER now picks an agent for a request — an explicit request wins, then a keyword
+match, then the General agent — and says which one and why. An agent may call
+tools, and it may only call the ones on its own allowlist. That allowlist is
+checked *before* the permission gate, so a tool an agent may not use never
+reaches the gate, let alone the executor. The gate then decides by risk class:
+safe and routine run on their own, sensitive and critical ask you first, and the
+critical tier always asks, naming the exact target, whatever you said last
+time. A timeout is a refusal, never a yes, and a refusal is recoverable — the
+run continues and the model reports what it could not do.
+
+One tool ships. It is a local, read-only `read_file`, scoped to the
+project directory. It resolves the path before it reads anything, so `..` and a
+symlink out of the project fail the same check; it never reads `.env`, private
+keys or credential files; and it refuses a file that is too big rather than
+truncating it silently. What a tool returns is fenced and labelled as data
+before it goes back to the model, so a file that tries to give orders is
+something the model *reads*, not something it *obeys*.
+
+The web tools arrive with the next milestone: there is no web search and no
+web fetch yet.
+
+Agents and tools are declarative files. The four built-in bundles are written to
+`<data_dir>/agents/` on first run and you can edit them; adding an agent is
+adding a file, with no code change. `/agents` and `/tools` show what is there.
+
+What does *not* exist yet: voice, summarising a fetched page, shell
+access, desktop control, and writing. The System agent is declared but holds
+no tools, because its tools arrive in the next milestone. No agent may call
+another agent yet. CASPER's system prompt says plainly what it can and cannot
+do, rather than letting the model imply otherwise.
+
+One thing worth knowing about the free models: they do not all call tools.
+Some narrate what they would do and stop. The agent machinery is not at
+fault — a model that does not ask for a tool never reaches one. If an agent
+seems to narrate instead of acting, pin a different model.
 
 Future implementation decisions should align with this document.
 

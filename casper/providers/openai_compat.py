@@ -20,9 +20,10 @@ loudly with a clear message (the same pattern as `core/credentials.py`).
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from dataclasses import dataclass
-from typing import AsyncIterator, Sequence
+from typing import Any, AsyncIterator, Sequence
 
 from ..core.credentials import CredentialStore
 from ..core.errors import (
@@ -35,8 +36,9 @@ from ..core.errors import (
 )
 from ..core.lifecycle import Health
 from ..core.logging import register_secret
-from ..core.models import Message, Role
+from ..core.models import Message, Role, new_id
 from .base import Capability, ModelInfo
+from .events import EventKind, ProviderEvent, ToolCallRequest, ToolSchema, Usage
 
 logger = logging.getLogger("casper.providers.openai_compat")
 
@@ -284,30 +286,82 @@ class OpenAICompatibleProvider:
         produced: once a delta has been yielded, a failure is reported rather
         than retried, so a partial answer is never duplicated.
         """
-        return self._stream(messages, model or self._settings.model)
+        return self._text_only(self.complete_events(messages, model=model))
+
+    def complete_events(
+        self,
+        messages: Sequence[Message],
+        *,
+        model: str | None = None,
+        tools: Sequence[ToolSchema] = (),
+    ) -> AsyncIterator[ProviderEvent]:
+        """Stream the answer as events: text, tool calls and usage (D24).
+
+        Tool calls arrive fragmented — the provider streams a call's name in
+        one chunk and its arguments in pieces — so they are reassembled by
+        index and emitted as one complete event each, after the text.
+        """
+        return self._stream(messages, model or self._settings.model, tools)
+
+    async def _text_only(
+        self, events: AsyncIterator[ProviderEvent]
+    ) -> AsyncIterator[str]:
+        """The text of an event stream, and nothing else."""
+        async for event in events:
+            if event.kind is EventKind.TEXT:
+                yield event.text
 
     async def _stream(
-        self, messages: Sequence[Message], model: str
-    ) -> AsyncIterator[str]:
+        self,
+        messages: Sequence[Message],
+        model: str,
+        tools: Sequence[ToolSchema] = (),
+    ) -> AsyncIterator[ProviderEvent]:
         payload = [_to_payload(message) for message in messages]
         attempts = self._settings.max_retries + 1
         delay = self._settings.retry_base_delay_seconds
 
         for attempt in range(1, attempts + 1):
             produced = False
+            calls = _ToolCallAccumulator()
+            usage: Usage | None = None
+            answered_by = ""
             try:
                 client = self._get_client()
-                stream = await client.chat.completions.create(
-                    model=model,
-                    messages=payload,
-                    stream=True,
-                )
+                request: dict[str, Any] = {
+                    "model": model,
+                    "messages": payload,
+                    "stream": True,
+                    # The compatible API reports exact token counts when asked
+                    # for them; they are the provider's own accounting, not an
+                    # estimate.
+                    "stream_options": {"include_usage": True},
+                }
+                if tools:
+                    request["tools"] = [schema.to_wire() for schema in tools]
+                stream = await client.chat.completions.create(**request)
                 async for chunk in stream:
+                    answered_by = getattr(chunk, "model", "") or answered_by
                     text = _delta_text(chunk)
-                    if not text:
-                        continue
-                    produced = True
-                    yield text
+                    if text:
+                        produced = True
+                        yield ProviderEvent(
+                            kind=EventKind.TEXT, text=text, model=answered_by
+                        )
+                    calls.add(chunk)
+                    chunk_usage = _chunk_usage(chunk)
+                    if chunk_usage is not None:
+                        usage = chunk_usage
+                for call in calls.finish():
+                    yield ProviderEvent(
+                        kind=EventKind.TOOL_CALL,
+                        tool_call=call,
+                        model=answered_by,
+                    )
+                if usage is not None:
+                    yield ProviderEvent(
+                        kind=EventKind.USAGE, usage=usage, model=answered_by
+                    )
                 return
             except Exception as exc:
                 error = _translate(exc)
@@ -354,7 +408,93 @@ def _delta_text(chunk) -> str:
     return getattr(delta, "content", None) or ""
 
 
-def _to_payload(message: Message) -> dict[str, str]:
+def _delta_tool_calls(chunk) -> list:
+    """The tool-call fragments in one streamed chunk, if any."""
+    choices = getattr(chunk, "choices", None)
+    if not choices:
+        return []
+    delta = getattr(choices[0], "delta", None)
+    fragments = getattr(delta, "tool_calls", None)
+    return list(fragments or [])
+
+
+def _chunk_usage(chunk) -> Usage | None:
+    """The provider's token accounting in one streamed chunk, if any."""
+    raw = getattr(chunk, "usage", None)
+    if raw is None:
+        return None
+    return Usage(
+        prompt_tokens=int(getattr(raw, "prompt_tokens", 0) or 0),
+        completion_tokens=int(getattr(raw, "completion_tokens", 0) or 0),
+        total_tokens=int(getattr(raw, "total_tokens", 0) or 0),
+    )
+
+
+class _ToolCallAccumulator:
+    """Reassembles the tool-call fragments of one response.
+
+    The provider streams a call's name in one chunk and its arguments in
+    pieces, all tagged with the call's `index`. The gateway is not assumed to
+    deliver them in one piece — the live probe showed it did, but that is not
+    a guarantee.
+    """
+
+    def __init__(self) -> None:
+        self._calls: dict[int, dict[str, Any]] = {}
+
+    def add(self, chunk) -> None:
+        """Take the tool-call fragments of one chunk."""
+        for fragment in _delta_tool_calls(chunk):
+            index = getattr(fragment, "index", None)
+            if not isinstance(index, int):
+                index = 0
+            entry = self._calls.setdefault(
+                index, {"id": "", "name": "", "arguments": ""}
+            )
+            call_id = getattr(fragment, "id", None)
+            if call_id:
+                entry["id"] = call_id
+            function = getattr(fragment, "function", None)
+            if function is None:
+                continue
+            name = getattr(function, "name", None)
+            if name:
+                entry["name"] = name
+            arguments = getattr(function, "arguments", None)
+            if arguments:
+                entry["arguments"] += arguments
+
+    def finish(self) -> list[ToolCallRequest]:
+        """The reassembled calls, in the order the provider numbered them."""
+        finished: list[ToolCallRequest] = []
+        for index in sorted(self._calls):
+            entry = self._calls[index]
+            raw = entry["arguments"]
+            parsed: dict[str, Any] = {}
+            error: str | None = None
+            if raw.strip():
+                try:
+                    decoded = json.loads(raw)
+                except json.JSONDecodeError as exc:
+                    decoded = None
+                    error = f"the arguments are not valid JSON: {exc.msg}"
+                if isinstance(decoded, dict):
+                    parsed = decoded
+                elif error is None:
+                    error = "the arguments are not a JSON object"
+            finished.append(
+                ToolCallRequest(
+                    call_id=entry["id"] or new_id(),
+                    name=entry["name"],
+                    arguments=parsed,
+                    raw_arguments=raw,
+                    parse_error=error,
+                )
+            )
+        return finished
+
+
+def _to_payload(message: Message) -> dict[str, Any]:
     """A CASPER message as the wire format."""
     role = {
         Role.SYSTEM: "system",
@@ -362,7 +502,22 @@ def _to_payload(message: Message) -> dict[str, str]:
         Role.ASSISTANT: "assistant",
         Role.TOOL: "tool",
     }[message.role]
-    return {"role": role, "content": message.content}
+    payload: dict[str, Any] = {"role": role, "content": message.content}
+    if message.role is Role.ASSISTANT and message.tool_calls:
+        payload["tool_calls"] = [
+            {
+                "id": call.call_id,
+                "type": "function",
+                "function": {
+                    "name": call.name,
+                    "arguments": json.dumps(call.arguments),
+                },
+            }
+            for call in message.tool_calls
+        ]
+    if message.role is Role.TOOL and message.tool_call_id:
+        payload["tool_call_id"] = message.tool_call_id
+    return payload
 
 
 __all__ = [

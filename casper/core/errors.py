@@ -48,6 +48,15 @@ class ProviderError(CasperError):
     """
 
 
+class ContextLimitError(CasperError):
+    """A request does not fit in the model's context window.
+
+    Raised rather than truncating a request into something the owner did not
+    ask for: the system prompt and the relevant memory are preserved, and the
+    oldest turns are the ones that go.
+    """
+
+
 class AuthError(ProviderError):
     """The provider rejected our credentials."""
 
@@ -84,6 +93,7 @@ __all__ = [
     "AuthError",
     "CasperError",
     "ConfigError",
+    "ContextLimitError",
     "CredentialError",
     "LifecycleError",
     "PermissionDeniedError",

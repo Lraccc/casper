@@ -123,7 +123,7 @@ def configure_logging(
     """
     logger = logging.getLogger("casper")
     logger.setLevel(level.upper())
-    logger.handlers.clear()
+    close_handlers(logger)
     logger.propagate = False
 
     formatter = JsonFormatter()
@@ -142,10 +142,23 @@ def configure_logging(
     return logger
 
 
+def close_handlers(logger: logging.Logger) -> None:
+    """Close and remove a logger's handlers.
+
+    Without this, a rotating file handler keeps the log file open: on
+    Windows the file stays locked after CASPER exits, and a second
+    `configure_logging` call leaks the previous handle.
+    """
+    for handler in list(logger.handlers):
+        logger.removeHandler(handler)
+        handler.close()
+
+
 __all__ = [
     "JsonFormatter",
     "MASK",
     "clear_secrets",
+    "close_handlers",
     "configure_logging",
     "correlated",
     "correlation_id",

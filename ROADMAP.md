@@ -35,11 +35,11 @@ No calendar estimates are given. A solo developer working part-time should expec
 |---|---|
 | Phase 0 — Research and Architecture | **In Progress** — documentation, the stack decision and the v1 provider decision are complete; the Phase 0 voice audition and the remaining §12 decisions are outstanding. |
 | Phase 1 — Core Foundation | **In Progress** — core skeleton, config, logging, credentials, lifecycle, domain types, CLI and tests are implemented and passing. See §Phase 1 for the exact checklist state. |
-| Phase 2 — AI Intelligence | **In Progress** — the provider contract, the v1 adapter, the conversation engine, the system prompt and the interactive CLI are implemented and tested, and verified live against the OmniRoute gateway with the real credential; the Central Intelligence, the model router, context trimming and memory injection are not. |
-| Phase 3 — Agent Ecosystem | Planned |
-| Phase 4 — Memory | Planned |
+| Phase 2 — AI Intelligence | **In Progress** — the provider contract, the v1 adapter, the conversation engine, the system prompt, the Central Intelligence, the model router and the model registry are implemented and tested, and verified live against the OmniRoute gateway with the real credential. The agent-default and policy-filter signals arrived with Milestone 7. Outstanding: the cost tiebreak signal, which needs a paid provider. |
+| Phase 3 — Agent Ecosystem | **In Progress** — the agent definitions, the file-based registry, the selector, the tool definitions, the tool registry, the executor, the permission gate, the audit log, the orchestrator, the run limits, the run history, the four agent bundles and the `read_file` tool are implemented and tested, and verified live against the OmniRoute gateway (Milestone 7). Outstanding: the second batch of tools, which is Milestone 8. |
+| Phase 4 — Memory | **In Progress** — the long-term memory store, the write policy, retrieval and the context integration are implemented and verified (Milestone 4); conversation persistence, browsing, switching, search and plain-text export are implemented and verified (Milestone 6). The short-term working buffer, the UI hooks and the per-item privacy controls are outstanding. |
 | Phase 5 — Voice | Planned |
-| Phase 6 — Automation | Planned |
+| Phase 6 — Automation | Planned — the web-search slice (6.7), the fetch/extract slice of 6.7 and the basic injection defence (6.9) are all Milestone 8, and the system, desktop and developer tool sets follow. |
 | Phase 7 — User Interface | Planned |
 | Phase 8 — Optimization and Expansion | Planned |
 
@@ -330,7 +330,11 @@ Naming them now, so they are not a surprise later:
 
 # Phase 2 — AI Intelligence
 
-**Status: Planned**
+**Status: In Progress** — the provider contract and adapter, the conversation
+engine, the system prompt, the Central Intelligence, the model router and the
+model registry are implemented and tested (Milestone 5). The agent-default,
+policy-filter and cost tiebreak signals of the selection order, and the
+Conversation Manager's persistence, are outstanding.
 
 ## Objectives
 
@@ -344,15 +348,15 @@ Naming them now, so they are not a surprise later:
 |---|---|---|
 | 2.1 | Provider contract | Define the internal provider interface: capabilities, model listing, streaming completion, health. *(Done — `casper/providers/base.py`.)* |
 | 2.2 | First provider adapter | Implement the thin OpenAI-compatible adapter (D9–D11) over the standard `openai` async SDK: base URL, model name and credential name all from config; request timeout and a bounded retry with backoff; the common error mapping. *(Done — `casper/providers/openai_compat.py`; 23 tests. Verified live against the OmniRoute gateway with the real credential.)* |
-| 2.3 | Model metadata | Per-model capability and cost metadata: context size, tool support, streaming, price. The router reads this; nothing hardcodes a price. |
-| 2.4 | Model selection | Rules mapping request type to a model tier: conversation, extraction, tool use, long-horizon reasoning, trivial command. |
-| 2.5 | Model routing | Implement the selection order from [ARCHITECTURE.md](ARCHITECTURE.md) §3.3, including explicit overrides, agent defaults, capability checks, and policy filters. |
-| 2.6 | Fallback chain | Deferred out of v1 (D11: one provider, no fallback chain). Explicit, configured fallback on rate-limit/unavailability returns when a second provider is added. A refusal is never rerouted. |
-| 2.7 | Conversation engine | Context assembly: system/persona prompt, recent turns, injected memory, tool results. Context-window management when the history grows. *(Partly done — `casper/conversation/engine.py` assembles the system prompt, the session history and the new message, streams the answer, and commits a turn only when the stream completes. Memory injection and context trimming are not implemented.)* |
-| 2.8 | Central intelligence | The single request entry point: classify conversational vs. task, delegate, finalize, return. *(Not started — the CLI calls the Conversation Engine directly, which is the seam the Central Intelligence will occupy.)* |
+| 2.3 | Model metadata | Per-model capability and cost metadata: context size, tool support, streaming, price. The router reads this; nothing hardcodes a price. *(Done — `casper/intelligence/registry.py`. An entry carries the provider, model id, display name, task categories, context window when known, streaming, tool-calling when verified, availability, optional cost and optional notes. Every capability claim carries a confidence — verified, configured or unknown (D17) — and an unknown capability is never claimed.)* |
+| 2.4 | Model selection | Rules mapping request type to a model tier: conversation, extraction, tool use, long-horizon reasoning, trivial command. *(Done — `casper/intelligence/classifier.py`: deterministic keyword scoring over the categories general, coding, reasoning, writing and research (D16). A model call would double the latency for a decision the router makes in microseconds, and it keeps the routing explainable in one sentence. The categories are extensible: a new one is a new keyword-table entry.)* |
+| 2.5 | Model routing | Implement the selection order from [ARCHITECTURE.md](ARCHITECTURE.md) §3.3, including explicit overrides, agent defaults, capability checks, and policy filters. *(Partly done — `casper/intelligence/router.py` implements explicit override, task assignment, capability check, availability, and the configured default, with a reason on every selection. The agent-default and policy-filter signals arrive with the orchestrator (Phase 3) and the policy layer.)* |
+| 2.6 | Fallback chain | Deferred out of v1 (D11: one provider, no fallback chain). Explicit, configured fallback on rate-limit/unavailability returns when a second provider is added. A refusal is never rerouted. *(Not taken — the router selects one model and reports a failure rather than rerouting it. The `Selection` carries the candidate list it considered, so a future chain has somewhere to live.)* |
+| 2.7 | Conversation engine | Context assembly: system/persona prompt, recent turns, injected memory, tool results. Context-window management when the history grows. *(Done — `casper/conversation/engine.py` assembles the system prompt, the memory block, the session history and the new message; streams the answer; and commits a turn only when the stream completes. Memory injection came with Phase 4; context trimming came with Milestone 5 — the oldest turns go first, the system prompt, the relevant memory and the new message are kept, and what was dropped is logged.)* |
+| 2.8 | Central intelligence | The single request entry point: classify conversational vs. task, delegate, finalize, return. *(Done — `casper/intelligence/central.py` classifies the task, asks the router for a model, lets the engine assemble and trim the context and stream the answer, and returns the execution metadata: category, model, routing reason, memories used and approximate token count. It holds no provider-specific logic.)* |
 | 2.9 | Streaming path | Token-by-token delivery through the engine to the caller. *(Done — deltas are written to the console as they arrive; the provider's existing retry safeguards against duplicating a partial answer are preserved.)* |
 | 2.10 | System prompt | The persona and behavioural rules from [CASPER.md](CASPER.md) §5–§6, expressed as the prompt CASPER actually runs with. *(Done — `casper/conversation/prompt.py`.)* |
-| 2.11 | Cost and usage tracking | Record tokens, model, latency, and estimated cost per request; surface the totals. In v1 the provider is free, so latency and reliability are the numbers that matter — the per-request model must be visible so the owner can tell which model produced an answer (known risk in [ARCHITECTURE.md](ARCHITECTURE.md) §0.1). |
+| 2.11 | Cost and usage tracking | Record tokens, model, latency, and estimated cost per request; surface the totals. In v1 the provider is free, so latency and reliability are the numbers that matter — the per-request model must be visible so the owner can tell which model produced an answer (known risk in [ARCHITECTURE.md](ARCHITECTURE.md) §0.1). *(Partly done — the model, the category, the routing reason, the memory count and the latency are recorded per request and surfaced in the log and in `/route`. **Exact** token counts are now available: the provider reports `prompt_tokens`, `completion_tokens` and `total_tokens`, and Milestone 7 reads them from the `USAGE` event. The context-window trimming count remains a documented approximation (D18), because that is a different question from what the request actually cost. **Cost is still outstanding**: no price per model surfaces through the OpenAI-compatible interface, so a cost total cannot be computed until a paid provider is configured.)* |
 
 ## Dependencies
 
@@ -364,22 +368,22 @@ Naming them now, so they are not a surprise later:
 
 - A working text conversation: input → provider → streamed response. *(Done — the interactive CLI.)*
 - The provider contract exercised against a mock — proving the boundary is real, without a second live provider (D11: one adapter in v1).
-- A documented routing policy. Its fallback chain is deferred out of v1 (D11) and returns with the second provider.
-- A conversation engine with context assembly and trimming. *(Assembly done; trimming not.)*
-- The Central Intelligence entry point.
-- Per-request cost and usage reporting.
+- A documented routing policy. Its fallback chain is deferred out of v1 (D11) and returns with the second provider. *(Done — the policy is documented in [ARCHITECTURE.md](ARCHITECTURE.md) §3.3 and the configuration reference in [README.md](README.md).)*
+- A conversation engine with context assembly and trimming. *(Done.)*
+- The Central Intelligence entry point. *(Done.)*
+- Per-request cost and usage reporting. *(Partial — everything except the provider's own token counts and the cost totals, which the provider does not report.)*
 
 ## Definition of Done
 
 - [x] A text request produces a streamed, context-aware response. *(Done — the interactive CLI keeps the session's context; verified live against the OmniRoute gateway, where a second question demonstrably used the first one's context.)*
 - [ ] Adding a second provider requires changes only inside its adapter. *(D9: in v1 a paid provider is a config change — base URL, model name, credential — and not a code change at all.)*
-- [ ] The router selects by task type and honours explicit overrides.
+- [x] The router selects by task type and honours explicit overrides. *(Done — the classifier picks the category, the router picks the model, and `/model <model-id>` overrides it for the session. Verified end to end through the CLI.)*
 - [ ] A simulated rate-limit on the primary provider falls back to the configured next model, and the fallback is logged and visible. *(Deferred out of v1 — D11. In v1 the adapter's bounded retry with backoff absorbs transient limits; the chain returns with the second provider.)*
-- [ ] A refusal is surfaced as the answer, not rerouted.
-- [ ] Conversations longer than the context window are trimmed or summarized without silent loss — what was dropped is recorded.
-- [ ] Per-request token counts, model used, latency, and estimated cost are recorded and retrievable.
+- [ ] A refusal is surfaced as the answer, not rerouted. *(The model refusal is not a provider failure and is not rerouted. The route itself does not exist, so this stays open until the chain does.)*
+- [x] Conversations longer than the context window are trimmed or summarized without silent loss — what was dropped is recorded. *(Done — the oldest turns are dropped first; the system prompt, the relevant memory and the new message are kept; the dropped count is logged and reported. A request that cannot fit at all is refused with `ContextLimitError` rather than truncated.)*
+- [ ] Per-request token counts, model used, latency, and estimated cost are recorded and retrievable. *(Partial — model, category, routing reason, latency and an approximate token count are recorded. Exact token counts and cost totals are outstanding: the provider reports neither.)*
 - [x] The system prompt reflects the personality and behavioural rules in [CASPER.md](CASPER.md) §5–§6.
-- [ ] Tests cover the routing rules, the fallback chain, and context trimming.
+- [x] Tests cover the routing rules and context trimming. *(Done — `tests/test_intelligence.py` and the routing command tests in `tests/test_cli.py`. The fallback chain's tests wait for the chain.)*
 
 ## Potential Technical Challenges
 
@@ -395,7 +399,12 @@ Naming them now, so they are not a surprise later:
 
 # Phase 3 — Agent Ecosystem
 
-**Status: Planned**
+**Status: In Progress** — the whole agent machinery is implemented and verified
+(Milestone 7): the agent definitions, the file-based registry, the selector, the
+tool definitions, the tool registry, the executor, the permission gate, the
+audit log, the orchestrator, the run limits, the run history, the four agent
+bundles and the `read_file` tool. Outstanding: web search and the second batch
+of tools, which are Milestone 8.
 
 ## Objectives
 
@@ -407,53 +416,69 @@ Naming them now, so they are not a surprise later:
 
 | # | Task | Notes |
 |---|---|---|
-| 3.1 | Agent definition | The declarative bundle: name, system prompt, tool allowlist, model preference, memory scope. |
-| 3.2 | Agent registry | Register, look up, and list agents by name and capability. |
-| 3.3 | Agent selection | Map a request to an agent — by explicit request, keyword/capability match, or the orchestrator's own judgement. |
-| 3.4 | Tool definition | A tool declares name, description, JSON-schema input, risk class, and required scope. The schema is what the model sees. |
-| 3.5 | Tool calling loop | Model proposes a tool → permission gate → execute → return result → repeat until the agent answers or a limit is hit. |
-| 3.6 | Agent orchestration | Context building, limits (tool-call count, wall-clock timeout, nesting depth), failure handling, and aggregation of results. |
-| 3.7 | First agents | General, Research, Developer, System — as declared bundles. |
-| 3.8 | Tool result contract | Structured success/error results returned to the model as tool results, including denial of permission as a recoverable error. |
-| 3.9 | Agent run history | Every run recorded: agent, model, tool calls, permissions, outcome, duration, cost. |
+| 3.1 | Agent definition | The declarative bundle: name, system prompt, tool allowlist, model preference, memory scope. *(Done — `casper/agents/definition.py`. `parse_agent()` refuses an unknown key, so a typo in a bundle is a loud failure rather than a silently weakened allowlist.)* |
+| 3.2 | Agent registry | Register, look up, and list agents by name and capability. *(Done — `casper/agents/registry.py`. Bundles live in `<data_dir>/agents/*.json` (D25); a broken bundle is logged and skipped, so one bad file does not take the registry down.)* |
+| 3.3 | Agent selection | Map a request to an agent — by explicit request, keyword/capability match, or the orchestrator's own judgement. *(Done — `casper/agents/selection.py`. Explicit request → keyword match → default, and the reason is always reported.)* |
+| 3.4 | Tool definition | A tool declares name, description, JSON-schema input, risk class, and required scope. The schema is what the model sees. *(Done — `casper/tools/definition.py`. The schema is validated at construction: a malformed schema is a loud failure, not a runtime surprise.)* |
+| 3.5 | Tool calling loop | Model proposes a tool → permission gate → execute → return result → repeat until the agent answers or a limit is hit. *(Done — `casper/orchestration/orchestrator.py`. The allowlist is enforced **before** the gate (D26), and a denial returns a recoverable error the model can respond to.)* |
+| 3.6 | Agent orchestration | Context building, limits (tool-call count, wall-clock timeout, nesting depth), failure handling, and aggregation of results. *(Done — `casper/orchestration/`. Limits are 8 tool calls, 120s wall clock, nesting depth 1 (D27), **per run** rather than per session.)* |
+| 3.7 | First agents | General, Research, Developer, System — as declared bundles. *(Done — `casper/agents/bundles.py`. General and Developer may call `read_file`; Research and System are declared and selectable but hold no tools yet, because their tools arrive in Milestone 8.)* |
+| 3.8 | Tool result contract | Structured success/error results returned to the model as tool results, including denial of permission as a recoverable error. *(Done — `ToolResult` carries `success`, `output`, `error` and `recoverable`; the executor never raises for a tool's own failure.)* |
+| 3.9 | Agent run history | Every run recorded: agent, model, tool calls, permissions, outcome, duration, cost. *(Done — `casper/orchestration/history.py`. The run records the exact token counts and the model that actually answered. **Cost** is still outstanding: no price per model surfaces through the provider interface, so the cost field is empty until a paid provider is configured.)* |
 
 ## Dependencies
 
-- Phase 2 complete (the model must be able to emit tool calls).
-- Phase 1 permission and logging foundations.
+- Phase 2 complete (the model must be able to emit tool calls). — *Done, and verified live against the gateway.*
+- Phase 1 permission and logging foundations. — *Done.*
 
 ## Expected Deliverables
 
-- A working agent that calls a tool and returns a correct answer.
-- The agent definition format and registry.
-- The tool-call loop with limits and structured results.
-- The initial four agent definitions.
-- An agent-run history with full audit detail.
+- A working agent that calls a tool and returns a correct answer. *(Done — the `read_file` tool, verified live against the OmniRoute gateway. The live check covers five things: the round trip, the allowlist, the denial path, the file-tool gates, and a forced call to an unlisted tool.)*
+- The agent definition format and registry. *(Done.)*
+- The tool-call loop with limits and structured results. *(Done.)*
+- The initial four agent definitions. *(Done — written to `<data_dir>/agents/` on first run.)*
+- An agent-run history with full audit detail. *(Done — `RunHistory` in memory, `AuditLog` optionally persisted as JSON lines.)*
 
 ## Definition of Done
 
-- [ ] A request routed to the Research agent performs a search and returns a sourced answer.
-- [ ] A new agent is added by writing a definition file — no orchestrator or core code changes.
-- [ ] An agent can only invoke tools on its allowlist; anything else is refused before reaching the executor.
-- [ ] A tool call blocked by the permission gate returns an error the model can respond to, rather than aborting the run.
-- [ ] The orchestrator enforces tool-call count, wall-clock, and nesting-depth limits, and reports which limit was hit.
-- [ ] Every run is reconstructable from the logs: model, tool calls, permission decisions, outcome, cost.
-- [ ] Tests cover allowlist enforcement, permission denial, and the limit paths.
+- [ ] A request routed to the Research agent performs a search and returns a sourced answer. *(Milestone 8 — the search path is the `web_search` tool, the search backend, the research bundle, the SENSITIVE gate, the credit accounting and the audit trail.)*
+- [x] A new agent is added by writing a definition file — no orchestrator or core code changes.
+- [x] An agent can only invoke tools on its allowlist; anything else is refused before reaching the executor.
+- [x] A tool call blocked by the permission gate returns an error the model can respond to, rather than aborting the run.
+- [x] The orchestrator enforces tool-call count, wall-clock, and nesting-depth limits, and reports which limit was hit.
+- [x] Every run is reconstructable from the logs: model, tool calls, permission decisions, outcome, cost. *(Everything except cost, which the provider does not expose — see 2.11.)*
+- [x] Tests cover allowlist enforcement, permission denial, and the limit paths.
+
+**One item remains open**, and it is the only one: the Research agent's
+search is Milestone 8, and its live check needs a search credential in the
+OS keychain, which the owner must add. Every other Definition of Done item is
+met by Milestone 7.
 
 ## Potential Technical Challenges
 
 | Challenge | Handling |
 |---|---|
-| Runaway loops | Hard limits plus a wall-clock timeout; a limit hit is reported, not retried indefinitely. |
+| Runaway loops | Hard limits plus a wall-clock timeout; a limit hit is reported, not retried indefinitely. *(Implemented: the limit that was hit is named in the run outcome.)* |
 | Agent sprawl | Keep agents declarative and few. New behaviour belongs in an existing agent's prompt or tools before it belongs in a new agent. |
 | Permission fatigue | Auto-approve safe/routine scopes; ask only for sensitive and critical ones. Too many prompts train the owner to click "yes". |
 | Context bloat across sub-agents | Pass summaries and specific data between agents, not entire transcripts. |
+| A model that keeps retrying a denied tool | The refusal says explicitly that the tool must not be called again for that request. *(A denial that read as "try another path" produced four identical prompts in the first live check.)* |
+| A stale limit budget carrying into the next run | The limits are reset per run. *(The first live check hit the wall clock on the second run because the budget was per session; the fix is pinned by a test.)* |
+| The assistant turn that requested a tool never going back to the model | The assistant message carrying `tool_calls` is appended before the tool results, as the OpenAI protocol requires. *(Without it the model received an orphaned tool message and called the same tool six times; the fix is pinned by three tests.)* |
+| A free model that narrates intent instead of calling a tool | Not every free model behind the gateway emits tool calls. The mechanism is verified against a model that does (`gemini/gemini-3.1-flash-lite`). *(The `auto/best-chat` router picks a different model per request, and some of them answer "I'll read the file now" and stop — a model capability, not a CASPER defect.)* |
 
 ---
 
 # Phase 4 — Memory
 
-**Status: Planned**
+**Status: In Progress** — the long-term memory store, the write policy, retrieval,
+and the context integration are implemented and verified (Milestone 4). The
+conversation-persistence slice (4.1) is implemented and verified (Milestone 6):
+conversations are stored, browsed, switched between, searched, exported, and
+deleted, and a session resumes the conversation it was last in. The short-term
+working buffer (4.7), the UI hooks (4.8) and the per-item privacy controls
+(4.10) are outstanding. Extraction (4.3) is designed for but deliberately not
+enabled — see the write policy below.
 
 ## Objectives
 
@@ -465,52 +490,54 @@ Naming them now, so they are not a surprise later:
 
 | # | Task | Notes |
 |---|---|---|
-| 4.1 | Conversation persistence | Store conversations and turns; support browse, search, export, and delete. |
-| 4.2 | Memory store | The persistent store for preferences, projects, facts, and episodes, with scope and timestamps. |
-| 4.3 | Extraction | Identify durable, user-relevant candidates from a conversation — not every turn. |
-| 4.4 | Write policy | Score candidates for relevance and durability, deduplicate, and record why each entry was stored. Explicit "remember this" always wins. |
-| 4.5 | Retrieval | Build a query from the request, search the store, rank by relevance and recency, and inject the top items with their source and timestamp. |
-| 4.6 | Context integration | Wire retrieval into the conversation engine's context assembly, within a token budget. |
-| 4.7 | Short-term memory | The session-scoped working buffer: recent turns and derived working state, evicted on overflow or session end. |
-| 4.8 | Memory management UI hooks | Expose the data through the core state API so the Phase 7 UI can browse, edit, and delete. |
-| 4.9 | Export and backup | Plain-text export of conversations and memory; a documented backup and restore path. |
-| 4.10 | Privacy controls | Per-type and per-item visibility, "forget this" that actually deletes, and a limit on what is retained. |
-| 4.11 | Semantic search (optional) | Only if keyword retrieval measurably falls short — a decision point, not a default. |
+| 4.1 | Conversation persistence | Store conversations and turns; support browse, search, export, and delete. **Done** — SQLite at `<data_dir>/conversations.db` (D19), a file separate from the memory store. `/conversations`, `/switch <id>`, `/new`, `/conversation search`, and `/conversation export` are implemented; a session resumes the most recent conversation (D22). |
+| 4.2 | Memory store | The persistent store for preferences, projects, facts, and episodes, with scope and timestamps. **Done** — SQLite at `<data_dir>/memory.db` (D13); the categories are a plain string, so a new one needs no code change. |
+| 4.3 | Extraction | Identify durable, user-relevant candidates from a conversation — not every turn. **Designed, not enabled** — the policy has the seam; automatic extraction is off until the owner asks for it. |
+| 4.4 | Write policy | Score candidates for relevance and durability, deduplicate, and record why each entry was stored. Explicit "remember this" always wins. **Done** — explicit requests only (D15); a duplicate returns the existing record, and a failed write is reported as a failure. |
+| 4.5 | Retrieval | Build a query from the request, search the store, rank by relevance and recency, and inject the top items with their source and timestamp. **Done** — keyword scoring with prefix matching, category and tag weighting, recency and importance tie-breaks (D14). No embeddings. |
+| 4.6 | Context integration | Wire retrieval into the conversation engine's context assembly, within a token budget. **Done** — a separate context message, capped at five items, marked as background context that cannot override the system prompt. |
+| 4.7 | Short-term memory | The session-scoped working buffer: recent turns and derived working state, evicted on overflow or session end. **Outstanding** — the conversation history is the in-process buffer today. |
+| 4.8 | Memory management UI hooks | Expose the data through the core state API so the Phase 7 UI can browse, edit, and delete. **Outstanding** — the service API is ready; the core state API is not. |
+| 4.9 | Export and backup | Plain-text export of conversations and memory; a documented backup and restore path. **Partial** — the conversation export is done (`/conversation export <id>`, Markdown or plain text). The memory export and the documented backup/restore path are outstanding; both stores are plain SQLite and inspectable with any SQLite tool. |
+| 4.10 | Privacy controls | Per-type and per-item visibility, "forget this" that actually deletes, and a limit on what is retained. **Partial** — deletion works and credentials are refused at the write boundary; per-item visibility and a retention limit are outstanding. The stores are plaintext at rest (D23) — documented, with encryption deferred to 8.12. |
+| 4.11 | Semantic search (optional) | Only if keyword retrieval measurably falls short — a decision point, not a default. **Not taken** — keyword retrieval is what shipped; the store interface keeps a vector store possible. |
 
 ## Dependencies
 
 - Phase 2 complete (the conversation engine assembles the context that retrieval feeds).
 - Phase 1 storage and config foundations.
-- Storage decision from [ARCHITECTURE.md](ARCHITECTURE.md) §10.7.
+- Storage decision from [ARCHITECTURE.md](ARCHITECTURE.md) §10.7. **Resolved — D13/D14/D19.**
 
 ## Expected Deliverables
 
-- Persistent conversations with browse, search, export, and delete.
-- A working memory store with extraction, write policy, and retrieval.
-- Retrieval integrated into context assembly.
-- A backup/restore path for conversations and memory.
-- Privacy controls and honest deletion.
+- Persistent conversations with browse, search, export, and delete. **Done.**
+- A working memory store with extraction, write policy, and retrieval. *(Done for the store, write policy and retrieval; extraction deliberately not enabled.)*
+- Retrieval integrated into context assembly. **Done.**
+- A backup/restore path for conversations and memory. *(Partial — the conversation export is done; the memory export and the documented path are outstanding.)*
+- Privacy controls and honest deletion. *(Partial — 4.10.)*
 
 ## Definition of Done
 
-- [ ] A preference stated once is recalled in a later, unrelated session.
-- [ ] Every stored memory entry shows its type, scope, timestamp, and the reason it was written.
-- [ ] The owner can list, edit, and delete any entry, and a deleted entry never appears in a later retrieval.
-- [ ] Retrieval injects only the top-scoring items, within a token budget, and the model can tell where each came from.
-- [ ] A conversation survives an application restart.
-- [ ] Conversations and memory export to plain text and restore correctly.
-- [ ] Corrupt-store degradation is tested: CASPER starts with an empty store and preserves the corrupt file.
-- [ ] Tests cover extraction, the write policy, ranking, and deletion.
+- [x] A preference stated once is recalled in a later, unrelated session.
+- [x] Every stored memory entry shows its type, scope, timestamp, and the reason it was written.
+- [x] The owner can list, edit, and delete any entry, and a deleted entry never appears in a later retrieval.
+- [x] Retrieval injects only the top-scoring items, within a token budget, and the model can tell where each came from.
+- [x] A conversation survives an application restart. *(Done — the transcript is persisted to `conversations.db` and a session resumes the most recent conversation. Verified live across three separate OS processes.)*
+- [ ] Conversations and memory export to plain text and restore correctly. *(4.9 — the conversation export is done (`/conversation export <id>`, Markdown or plain text). The memory export and the restore path are outstanding.)*
+- [x] Corrupt-store degradation is tested: CASPER starts with an empty store and preserves the corrupt file.
+- [x] Tests cover extraction, the write policy, ranking, and deletion. *(The write policy, ranking and deletion; extraction is not enabled, so it has no tests.)*
+- [x] Two conversations never mix: every message carries its conversation id, and switching replaces the engine's history rather than appending to it. *(D20; tested in `tests/test_conversations.py` and `tests/test_cli.py`.)*
+- [x] A restored conversation reads back in the order it was said. *(D21; the store assigns a per-conversation sequence number at write time.)*
 
 ## Potential Technical Challenges
 
 | Challenge | Handling |
 |---|---|
-| Storing noise | A strict write policy beats a permissive one. Recall that is too narrow is fixable; a store full of junk is not. |
-| Stale memory | Timestamp every entry, prefer recent items, and let the owner expire or delete entries. |
-| Context bloat | Cap the injected memory budget; rank hard. |
-| Privacy drift | Local, plaintext-readable, exportable, and deletable by hand. No embeddings-only storage the owner cannot read. |
-| Duplicate entries | Deduplicate on write with a similarity check against existing entries. |
+| Storing noise | A strict write policy beats a permissive one. Recall that is too narrow is fixable; a store full of junk is not. **Shipped: explicit requests only.** |
+| Stale memory | Timestamp every entry, prefer recent items, and let the owner expire or delete entries. **Shipped: timestamps and a recency tie-break; expiry is outstanding.** |
+| Context bloat | Cap the injected memory budget; rank hard. **Shipped: five items, and nothing at all when nothing matches.** |
+| Privacy drift | Local, plaintext-readable, exportable, and deletable by hand. No embeddings-only storage the owner cannot read. **Shipped: local SQLite, credentials refused on write, contents kept out of the log.** |
+| Duplicate entries | Deduplicate on write with a similarity check against existing entries. **Shipped: normalized-text comparison; the existing record is returned rather than overwritten.** |
 
 ---
 
@@ -582,7 +609,9 @@ Naming them now, so they are not a surprise later:
 
 # Phase 6 — Automation
 
-**Status: Planned**
+**Status: Planned** — the web-search slice (6.7), the fetch/extract slice of
+6.7 and the basic injection defence (6.9) are all Milestone 8, and the system,
+desktop and developer tool sets follow.
 
 ## Objectives
 
@@ -732,6 +761,7 @@ Naming them now, so they are not a surprise later:
 | 8.9 | Evaluation harness | A small set of representative requests with expected outcomes, so changes can be judged instead of guessed. |
 | 8.10 | Documentation and handover | Final architecture update, a configuration reference, and a user guide. |
 | 8.11 | Update strategy | Automatic updates with a clear rollback path, once a distribution method is settled. |
+| 8.12 | At-rest encryption for the local stores | **Not started — needs a design decision first (D23).** `conversations.db` and `memory.db` are plaintext SQLite files, readable by anything that can read the user's files. Encryption means either a native SQLCipher dependency — a supply-chain surface D2 avoids — or application-level envelope encryption with its own key-management design, changing the stores' read path. The decision needs a threat model and a key-management answer first; see [ARCHITECTURE.md](ARCHITECTURE.md) open question 14. The mitigation available today is `conversation_logging: false`, which prevents the transcript from being written at all. |
 
 ## Dependencies
 

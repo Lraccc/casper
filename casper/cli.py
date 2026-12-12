@@ -6,7 +6,8 @@ Two ways in:
 * `casper` — an interactive session that keeps the conversation's context.
 
 The CLI is the interaction layer: it reads input, writes output, and manages
-the session. The conversation lives in `casper.conversation`, and the provider
+the session. It talks to the Central Intelligence, which coordinates the
+conversation engine, the memory service and the model router. The provider
 call lives behind the provider boundary — the CLI knows neither the model nor
 the vendor.
 """
@@ -24,24 +25,88 @@ from .core.config import SystemConfig, UserSettings, default_data_dir
 from .core.credentials import default_store, OmniRouteCredentialStore
 from .core.errors import CasperError
 from .core.lifecycle import Core, Health
-from .core.logging import configure_logging, correlated
-from .core.models import Request, Response, Source
+from .core.logging import close_handlers, configure_logging, correlated
+from .core.models import Message, PermissionTier, Request, Response, Role, Source
+from .agents.bundles import write_bundles
+from .agents.registry import AGENTS_DIRNAME, AgentRegistry, load_agents
+from .agents.selection import AgentSelector
 from .conversation import ConversationEngine
+from .conversations import ConversationManager, ConversationRecord
+from .conversations.sqlite_store import SQLiteConversationStore
+from .intelligence.central import CentralIntelligence
+from .intelligence.registry import (
+    Availability,
+    CapabilityConfidence,
+    ModelEntry,
+    ModelRegistry,
+)
+from .intelligence.router import ModelRouter, RoutingConfig
+from .intelligence.tasks import DEFAULT_CATEGORIES
+from .memory.policy import detect_request
+from .memory.records import MemoryCategory, MemoryRecord
+from .memory.service import MemoryManager, MemoryService
+from .memory.sqlite_store import SQLiteMemoryStore
+from .orchestration.orchestrator import Orchestrator
+from .permissions.audit import AuditLog
+from .permissions.gate import PermissionGate
 from .providers.openai_compat import OpenAICompatibleProvider, ProviderSettings
+from .tools.executor import ToolExecutor
+from .tools.files import read_file_tool
+from .tools.registry import ToolRegistry
 
 logger = logging.getLogger("casper.cli")
 
 BANNER = "CASPER — personal AI ecosystem"
 
 #: The commands the interactive session understands.
-COMMANDS = ("/help", "/clear", "/status", "/exit")
+COMMANDS = (
+    "/help",
+    "/clear",
+    "/status",
+    "/memory",
+    "/conversations",
+    "/switch",
+    "/new",
+    "/models",
+    "/route",
+    "/model",
+    "/agents",
+    "/tools",
+    "/exit",
+)
 
 HELP = """\
 Commands:
   /help    show this list
   /clear   forget the conversation so far
-  /status  show the provider, model and conversation length
+  /status  show the provider, model, routing mode and conversation length
   /exit    leave CASPER
+
+Routing:
+  /models              show the configured and known models
+  /route               explain the routing configuration
+  /model <model-id>    use one model for the rest of this session
+  /model auto          go back to automatic routing
+
+Agents and tools:
+  /agents              show the agents and the tools each one may call
+  /tools               show the tools CASPER knows
+
+Memory:
+  /memory list                 show every stored memory
+  /memory search <query>       show the memories that match a query
+  /memory add <text>           store a memory
+  /memory delete <id>          remove one memory by id
+  /memory clear                remove every memory (asks first)
+
+Conversations:
+  /conversations                list the saved conversations
+  /switch <id>                  continue an earlier conversation
+  /new                          start a fresh conversation
+  /conversation search <query>  find conversations by what was said
+  /conversation export <id>     print a conversation as plain text
+
+You can also just say "remember that ..." in a conversation.
 
 Anything else is sent to CASPER as a message. Ctrl+C ends the session."""
 
@@ -85,16 +150,136 @@ def _build_provider(config: SystemConfig) -> OpenAICompatibleProvider | None:
     return OpenAICompatibleProvider(settings, credential_store, name=name)
 
 
+def _build_registry(config: SystemConfig) -> ModelRegistry:
+    """The model registry, built from the configuration.
+
+    Every configured model becomes an entry. The capabilities are marked
+    **configured**, not verified: the owner says which models serve which
+    tasks, and the registry does not claim anything the provider has not
+    confirmed. Streaming is the one exception the adapter can vouch for.
+
+    The context window is known only for the default model, because that is
+    the only one the configuration can describe. The others stay `None`,
+    which means "not known" — and no limit is enforced for them.
+    """
+    registry = ModelRegistry()
+    provider = "omniroute" if config.provider_credential_name == "omniroute" else "openai-compatible"
+    registry.provider = provider
+
+    default_categories = tuple(DEFAULT_CATEGORIES)
+    assignments = dict(config.models)
+
+    if config.provider_model:
+        registry.add(
+            ModelEntry(
+                id=config.provider_model,
+                provider=provider,
+                display_name=config.provider_model,
+                categories=default_categories,
+                context_size=config.model_context_size,
+                streaming=True,
+                availability=Availability.UNKNOWN,
+                confidence=CapabilityConfidence.CONFIGURED,
+                notes="the configured default",
+            )
+        )
+
+    for category, model_id in assignments.items():
+        entry = registry.get(model_id)
+        if entry is None:
+            registry.add(
+                ModelEntry(
+                    id=model_id,
+                    provider=provider,
+                    display_name=model_id,
+                    categories=(category,),
+                    streaming=True,
+                    availability=Availability.UNKNOWN,
+                    confidence=CapabilityConfidence.CONFIGURED,
+                    notes=f"configured for {category}",
+                )
+            )
+            continue
+        # The model already exists — it may serve more than one task.
+        registry.update(
+            model_id,
+            categories=tuple(dict.fromkeys((*entry.categories, category))),
+        )
+    return registry
+
+
+def _build_router(config: SystemConfig, registry: ModelRegistry) -> ModelRouter:
+    """The router, with the configured default and the task assignments.
+
+    A single model is enough: when no `[models]` table is configured, the
+    default serves every category and the routing is transparent about it.
+    """
+    default = config.provider_model
+    if not default:
+        # The owner configured task models but no default; the first
+        # assignment is the default, so the router always has one.
+        default = next(iter(config.models.values()), "")
+    routing = RoutingConfig(default=default, assignments=dict(config.models))
+    return ModelRouter(registry, routing)
+
+
+def _build_agents(data_dir: Path) -> AgentRegistry:
+    """The agent registry, loaded from the data directory.
+
+    The built-in bundles are written out the first time, so the owner can
+    see what an agent is and change it. A bundle the owner has edited is
+    never overwritten.
+    """
+    directory = data_dir / AGENTS_DIRNAME
+    try:
+        write_bundles(directory)
+    except OSError as exc:
+        logger.warning(
+            "the agent bundles could not be written",
+            extra={"context": {"path": str(directory), "error": str(exc)}},
+        )
+    return load_agents(directory)
+
+
+def _build_tools(config: SystemConfig) -> ToolRegistry:
+    """The tool registry, with the tools that exist.
+
+    Milestone 7 ships `read_file`. Milestone 8 adds `web_search` when a
+    search provider is configured, and `web_fetch`, which needs no backend.
+    """
+    registry = ToolRegistry()
+    registry.register(read_file_tool())
+
+    return registry
+
+
 async def _ask_provider(
-    provider: OpenAICompatibleProvider, request: Request, model: str
+    provider: OpenAICompatibleProvider,
+    request: Request,
+    model: str,
+    memory: MemoryService | None = None,
+    router: ModelRouter | None = None,
 ) -> Response:
-    """Send a request to the provider and collect the streamed answer."""
-    engine = ConversationEngine(provider, model=model)
+    """Send a request to the provider and collect the streamed answer.
+
+    With a router, the Central Intelligence picks the model; without one, the
+    configured model answers directly.
+    """
+    engine = ConversationEngine(provider, model=model, memory=memory)
     chunks: list[str] = []
+    chosen = model
 
     started = time.monotonic()
-    async for text in engine.respond(request.text):
-        chunks.append(text)
+    if router is not None:
+        intelligence = CentralIntelligence(engine, router)
+        async for text in intelligence.stream(request):
+            chunks.append(text)
+        info = intelligence.last_info
+        if info is not None:
+            chosen = info.model
+    else:
+        async for text in engine.respond(request.text):
+            chunks.append(text)
 
     elapsed = time.monotonic() - started
     logger.info(
@@ -102,7 +287,7 @@ async def _ask_provider(
         extra={
             "context": {
                 "request_id": request.request_id,
-                "model": model,
+                "model": chosen,
                 "seconds": round(elapsed, 2),
                 "characters": sum(len(chunk) for chunk in chunks),
             }
@@ -111,7 +296,7 @@ async def _ask_provider(
     return Response(
         text="".join(chunks),
         request_id=request.request_id,
-        model=model,
+        model=chosen,
     )
 
 
@@ -128,27 +313,433 @@ def _status_lines(
     provider: OpenAICompatibleProvider | None,
     model: str,
     turns: int,
+    memories: int = 0,
+    routing_mode: str = "automatic",
+    default_model: str = "",
+    task_models: dict[str, str] | None = None,
+    conversation_id: str = "",
 ) -> list[str]:
     """The lines `/status` prints."""
-    return [
+    lines = [
         f"Provider: {getattr(provider, 'name', 'none')}",
-        f"Model: {model or 'none'}",
+        f"Default model: {default_model or model or 'none'}",
+        f"Routing: {routing_mode}",
         f"Conversation: {turns} message(s) in context",
     ]
+    if conversation_id:
+        lines.append(f"Conversation id: {conversation_id}")
+    lines.append(f"Memory: {memories} stored memory(ies)")
+    for category, assigned in sorted((task_models or {}).items()):
+        lines.append(f"  {category:<12} -> {assigned}")
+    return lines
+
+
+# --------------------------------------------------------------------------
+# routing commands
+# --------------------------------------------------------------------------
+
+
+class _ConsoleApprovalPrompt:
+    """Asks the owner, in the terminal, whether a tool may run.
+
+    A timeout is a denial and so is an unreadable terminal: the prompt
+    never answers "yes" on the owner's behalf. The critical tier names the
+    exact target, because "may I run this?" is not a question an owner can
+    answer safely without knowing what "this" is.
+    """
+
+    def __init__(self, tier_names: dict[PermissionTier, str] | None = None) -> None:
+        self._tier_names = tier_names or {}
+
+    async def ask(self, tool: str, tier: PermissionTier, detail: str) -> bool:
+        """Ask, and return whether the owner said yes."""
+        label = self._tier_names.get(tier, tier.value)
+        print()
+        print(f"[permission] the {label} tool {tool!r} wants to run")
+        print(f"[permission] target: {detail}")
+        try:
+            answer = input("Allow it? Type 'yes' to allow: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return False
+        return answer == "yes"
+
+
+def _agents_command(registry: AgentRegistry | None) -> str:
+    """The `/agents` output: every agent and the tools it may call."""
+    if registry is None:
+        return "Agents are not available."
+    agents = registry.all()
+    if not agents:
+        return "No agents are registered."
+    lines = []
+    for agent in agents:
+        tools = ", ".join(agent.tools) if agent.tools else "(none yet)"
+        lines.append(f"  {agent.name:<12} {agent.description or '(no description)'}")
+        lines.append(f"               tools: {tools}")
+        if agent.model:
+            lines.append(f"               model: {agent.model}")
+    return "\n".join(lines)
+
+
+def _tools_command(registry: ToolRegistry | None) -> str:
+    """The `/tools` output: every tool CASPER knows."""
+    if registry is None:
+        return "Tools are not available."
+    tools = registry.all()
+    if not tools:
+        return "No tools are registered."
+    return "\n".join(f"  {tool.summary()}" for tool in tools)
+
+
+def _models_command(router: ModelRouter | None) -> str:
+    """The `/models` output: what is configured and what is known."""
+    if router is None:
+        return "Routing is not available."
+    entries = router.registry.all()
+    if not entries:
+        return "No models are configured."
+    lines = []
+    for entry in entries:
+        marker = " (default)" if entry.id == router.config.default else ""
+        lines.append(f"{entry.name}{marker}")
+        lines.append(f"    {entry.summary()}")
+    return "\n".join(lines)
+
+
+def _route_command(router: ModelRouter | None, intelligence: CentralIntelligence | None) -> str:
+    """The `/route` output: the configuration and the current behaviour."""
+    if router is None or intelligence is None:
+        return "Routing is not available."
+    lines = router.describe()
+    override = intelligence.override
+    lines.append(
+        f"Current mode: {'manual (' + override + ')' if override else 'automatic'}"
+    )
+    lines.append(
+        "Selection order: explicit override, then the task assignment, then"
+        " the default. A request with no task match uses the default."
+    )
+    return "\n".join(lines)
+
+
+async def _model_command(
+    intelligence: CentralIntelligence | None, arguments: str
+) -> str:
+    """The `/model` output: pin a model for the session, or go back to auto.
+
+    The choice is a session choice. It does not write to the configuration, so
+    it does not survive a restart.
+    """
+    if intelligence is None:
+        return "Routing is not available."
+    wanted = arguments.strip()
+    if not wanted:
+        current = intelligence.override or "auto"
+        return f"Model: {current} (use /model auto to return to automatic routing)"
+    if wanted.lower() == "auto":
+        intelligence.set_override(None)
+        return "Back to automatic routing."
+    try:
+        # The provider knows which models it can serve; the registry only
+        # knows the ones the configuration names.
+        await intelligence.check_override(wanted)
+        intelligence.set_override(wanted)
+    except CasperError as exc:
+        return f"error: {exc}"
+    return (
+        f"Using {wanted} for the rest of this session. "
+        "This does not change the configuration; /model auto returns to routing."
+    )
+
+
+# --------------------------------------------------------------------------
+# conversation commands
+# --------------------------------------------------------------------------
+
+
+def _format_conversation(record: ConversationRecord, message_count: int) -> str:
+    """One conversation, on one line, with the id the owner needs to switch."""
+    title = record.title or "(untitled)"
+    marker = " (active)" if record.conversation_id else ""
+    return (
+        f"[{record.conversation_id}] {title}  "
+        f"({record.source}, {message_count} message(s), "
+        f"updated {record.updated_at.strftime('%Y-%m-%d %H:%M')}){marker}"
+    )
+
+
+def _conversations_command(manager: ConversationManager | None) -> str:
+    """The `/conversations` output: every saved conversation."""
+    if manager is None:
+        return "Conversation logging is off. Set \"conversation_logging\": true in settings.json."
+    records = manager.list_conversations()
+    if not records:
+        return "No conversations are saved yet."
+    lines = []
+    for record in records:
+        count = len(manager.messages(record.conversation_id))
+        active = " (active)" if record.conversation_id == manager.active_id else ""
+        title = record.title or "(untitled)"
+        lines.append(
+            f"[{record.conversation_id}] {title}  "
+            f"({record.source}, {count} message(s), "
+            f"updated {record.updated_at.strftime('%Y-%m-%d %H:%M')}){active}"
+        )
+    return "\n".join(lines)
+
+
+def _conversation_command(
+    manager: ConversationManager | None,
+    arguments: str,
+) -> str | None:
+    """Run a `/conversation ...` command. Returns the reply, or `None` if unknown.
+
+    `None` means "not a conversation command"; the caller then falls through
+    to the ordinary "unknown command" message.
+    """
+    if manager is None:
+        return "Conversation logging is off. Set \"conversation_logging\": true in settings.json."
+
+    parts = arguments.split(maxsplit=1)
+    if not parts:
+        return "Usage: /conversation search <query> | export <id>"
+    action = parts[0].lower()
+    rest = parts[1].strip() if len(parts) > 1 else ""
+
+    if action == "search":
+        if not rest:
+            return "Usage: /conversation search <query>"
+        matches = manager.search(rest)
+        if not matches:
+            return f"No conversation matched {rest!r}."
+        return "\n".join(
+            f"{_format_conversation(match.record, len(manager.messages(match.record.conversation_id)))}"
+            f"  ({match.reason()})"
+            for match in matches
+        )
+
+    if action == "export":
+        if not rest:
+            return "Usage: /conversation export <id>"
+        try:
+            return manager.export(rest)
+        except CasperError as exc:
+            return f"error: {exc}"
+
+    return None
+
+
+def _switch_command(manager: ConversationManager | None, arguments: str) -> str:
+    """The `/switch` output: continue an earlier conversation."""
+    if manager is None:
+        return "Conversation logging is off. Set \"conversation_logging\": true in settings.json."
+    wanted = arguments.strip()
+    if not wanted:
+        return "Usage: /switch <conversation-id>"
+    try:
+        record = manager.switch_to(wanted)
+    except CasperError as exc:
+        return f"error: {exc}"
+    count = len(manager.messages(record.conversation_id))
+    return (
+        f"Switched to [{record.conversation_id}] {record.title or '(untitled)'} "
+        f"({count} message(s))."
+    )
+
+
+def _new_command(manager: ConversationManager | None) -> str:
+    """The `/new` output: start a fresh conversation."""
+    if manager is None:
+        return "Conversation logging is off. Set \"conversation_logging\": true in settings.json."
+    record = manager.start()
+    return f"Started a new conversation [{record.conversation_id}]."
+
+
+# --------------------------------------------------------------------------
+# memory commands
+# --------------------------------------------------------------------------
+
+
+def _format_memory(record: MemoryRecord) -> str:
+    """One memory, on one line, with the id the owner needs to delete it."""
+    return f"[{record.item_id}] ({record.category}) {record.content}"
+
+
+def _memory_command(
+    memory: MemoryService | None,
+    arguments: str,
+) -> str | None:
+    """Run a `/memory ...` command. Returns the reply, or `None` if unknown.
+
+    `None` means "not a memory command"; the caller then falls through to the
+    ordinary "unknown command" message.
+    """
+    if memory is None:
+        return "Memory is disabled. Set \"memory_enabled\": true in settings.json."
+
+    parts = arguments.split(maxsplit=1)
+    if not parts:
+        return (
+            "Usage: /memory list | search <query> | add <text> | delete <id> | clear"
+        )
+    action = parts[0].lower()
+    rest = parts[1].strip() if len(parts) > 1 else ""
+
+    if action == "list":
+        records = memory.list_all()
+        if not records:
+            return "No memories are stored."
+        return "\n".join(_format_memory(record) for record in records)
+
+    if action == "search":
+        if not rest:
+            return "Usage: /memory search <query>"
+        matches = memory.search(rest)
+        if not matches:
+            return f"No memory matched {rest!r}."
+        return "\n".join(
+            f"{_format_memory(item.record)}  (score {item.score:.1f})"
+            for item in matches
+        )
+
+    if action == "add":
+        if not rest:
+            return "Usage: /memory add <text>"
+        try:
+            record = memory.remember(
+                rest,
+                category=MemoryCategory.GENERAL.value,
+                reason="added from the CLI",
+            )
+        except ValueError as exc:
+            return f"error: {exc}"
+        return f"Saved to memory [{record.item_id}]: {record.content}"
+
+    if action == "delete":
+        if not rest:
+            return "Usage: /memory delete <id>"
+        if memory.forget(rest):
+            return f"Removed memory {rest}."
+        return f"No memory with the id {rest!r}."
+
+    if action == "clear":
+        count = len(memory.list_all())
+        if count == 0:
+            return "There is nothing to clear."
+        answer = input(
+            f"Remove all {count} stored memory(ies)? Type 'yes' to confirm: "
+        ).strip().lower()
+        if answer != "yes":
+            return "Cancelled. Nothing was removed."
+        removed = memory.clear()
+        return f"Removed {removed} memory(ies)."
+
+    return None
+
+
+async def _remember(memory: MemoryService, text: str) -> str:
+    """Store an explicitly requested memory and report the outcome.
+
+    The confirmation follows the write: if the store refused it, the owner is
+    told that, not that it was saved. This is the CLI's own path — the
+    conversation engine has the same operation, and both go through the
+    service, so there is one write policy either way.
+    """
+    request = detect_request(text)
+    if request is None or request.is_forget:
+        return "That is not a request to remember something."
+    try:
+        record = memory.remember(
+            request.content,
+            category=request.category,
+            reason="the owner asked CASPER to remember it",
+        )
+    except (ValueError, CasperError) as exc:
+        return f"error: {exc}"
+    return (
+        f"Saved to memory [{record.item_id}]: {record.content}\n"
+        "It will come back in future conversations when it is relevant."
+    )
+
+
+async def _forget(memory: MemoryService, query: str) -> str:
+    """Drop the memories matching `query` and report what was removed."""
+    matched = memory.search(query)
+    if not matched:
+        return f"No stored memory matched {query!r}. Nothing was removed."
+    removed = [
+        item.record for item in matched if memory.forget(item.record.item_id)
+    ]
+    if not removed:
+        return "No stored memory could be removed."
+    listed = "\n".join(f"- [{r.item_id}] {r.content}" for r in removed)
+    return f"Removed from memory:\n{listed}"
 
 
 async def _interactive(
     provider: OpenAICompatibleProvider | None,
     model: str,
+    memory: MemoryService | None = None,
+    router: ModelRouter | None = None,
+    conversations: ConversationManager | None = None,
+    agents: AgentRegistry | None = None,
+    tools: ToolRegistry | None = None,
+    project_dir: Path | None = None,
 ) -> int:
     """The interactive session: a loop of read, ask, answer.
 
     A failed turn is reported and the session continues — the conversation is
     not corrupted, because the engine commits nothing until a turn completes.
+
+    **The conversation manager.** When logging is on, the session resumes the
+    most recently used conversation, and every completed turn is recorded.
+    A turn is recorded only after the answer has finished, so a failed
+    request leaves no half-written transcript.
+
+    **The agent path.** When a provider and an agent registry are present,
+    the request goes through an agent, which may call tools. Every tool
+    call is announced as it happens, and a sensitive or critical call asks
+    the owner first.
     """
     engine = (
-        ConversationEngine(provider, model=model) if provider is not None else None
+        ConversationEngine(provider, model=model, memory=memory)
+        if provider is not None
+        else None
     )
+    orchestrator = None
+    selector = None
+    if engine is not None and agents is not None and tools is not None:
+        gate = PermissionGate(_ConsoleApprovalPrompt(), audit=AuditLog())
+        # The `network` scope has no directory: a network tool reaches the
+        # internet, not the filesystem, and the permission gate is its guard.
+        executor = ToolExecutor(
+            tools,
+            scopes={
+                "project": project_dir or Path.cwd(),
+                "network": None,
+            },
+        )
+        orchestrator = Orchestrator(
+            provider=engine.provider,
+            tools=tools,
+            gate=gate,
+            executor=executor,
+            system_prompt=engine.system_prompt,
+            announce=lambda line: print(line, flush=True),
+        )
+        selector = AgentSelector(agents)
+    intelligence = (
+        CentralIntelligence(
+            engine, router, orchestrator=orchestrator, selector=selector
+        )
+        if engine is not None and router is not None
+        else None
+    )
+    if conversations is not None and engine is not None:
+        # Resume the last conversation so a restart continues the thread.
+        record = conversations.ensure_active()
+        engine.replace_history(conversations.history(record.conversation_id))
     _print_banner(provider, model)
     if engine is None:
         print("No provider model is configured; CASPER will echo instead.")
@@ -156,7 +747,9 @@ async def _interactive(
 
     while True:
         try:
-            line = input("You: ").strip()
+            # A piped line can carry a byte-order mark; it is not whitespace,
+            # and it would break both the commands and the memory policy.
+            line = input("You: ").lstrip("﻿").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             return 0
@@ -174,13 +767,86 @@ async def _interactive(
             if line == "/clear":
                 if engine is not None:
                     engine.clear()
+                # The saved transcript is emptied too, or the next session
+                # would resume a conversation the owner had just cleared.
+                if conversations is not None:
+                    conversations.clear()
                 print("Conversation cleared.")
                 print()
                 continue
             if line == "/status":
                 turns = len(engine.history) if engine is not None else 0
-                for status_line in _status_lines(provider, model, turns):
+                memories = len(memory.list_all()) if memory is not None else 0
+                override = intelligence.override if intelligence else None
+                mode = f"manual ({override})" if override else "automatic"
+                for status_line in _status_lines(
+                    provider,
+                    model,
+                    turns,
+                    memories,
+                    mode,
+                    router.config.default if router else "",
+                    router.config.assignments if router else {},
+                    conversations.active_id if conversations else "",
+                ):
                     print(status_line)
+                print()
+                continue
+            if line == "/models":
+                print(_models_command(router))
+                print()
+                continue
+            if line == "/route":
+                print(_route_command(router, intelligence))
+                print()
+                continue
+            if line == "/model" or line.startswith("/model "):
+                print(
+                    await _model_command(
+                        intelligence, line[len("/model") :].strip()
+                    )
+                )
+                print()
+                continue
+            if line == "/agents":
+                print(_agents_command(agents))
+                print()
+                continue
+            if line == "/tools":
+                print(_tools_command(tools))
+                print()
+                continue
+            if line == "/memory" or line.startswith("/memory "):
+                print(_memory_command(memory, line[len("/memory") :].strip()))
+                print()
+                continue
+            if line == "/conversations":
+                print(_conversations_command(conversations))
+                print()
+                continue
+            if line == "/conversation" or line.startswith("/conversation "):
+                print(
+                    _conversation_command(
+                        conversations, line[len("/conversation") :].strip()
+                    )
+                )
+                print()
+                continue
+            if line == "/switch" or line.startswith("/switch "):
+                reply = _switch_command(conversations, line[len("/switch") :].strip())
+                print(reply)
+                # A successful switch replaces the engine's history with the
+                # other conversation's, so the two never interleave.
+                if conversations is not None and engine is not None:
+                    active = conversations.active_id
+                    if active is not None and not reply.startswith("error:"):
+                        engine.replace_history(conversations.history(active))
+                print()
+                continue
+            if line == "/new":
+                print(_new_command(conversations))
+                if engine is not None:
+                    engine.clear()
                 print()
                 continue
             print(f"Unknown command {line!r}. Try /help.")
@@ -191,24 +857,74 @@ async def _interactive(
         with correlated(request.request_id):
             printed = False
             try:
+                # An explicit memory request is handled locally, so the answer
+                # can only claim a save once the store has accepted it — and it
+                # needs no model to do it.
+                memory_request = detect_request(line) if memory is not None else None
+                if memory_request is not None and not memory_request.is_forget:
+                    reply = await _remember(memory, line)
+                    print(f"CASPER: {reply}")
+                    # The exchange is part of the conversation even though no
+                    # model was involved, so it belongs in the transcript.
+                    if conversations is not None:
+                        conversations.record_turn(
+                            [
+                                Message(role=Role.USER, content=line),
+                                Message(role=Role.ASSISTANT, content=reply),
+                            ]
+                        )
+                    continue
+                if memory_request is not None and memory_request.is_forget:
+                    reply = await _forget(memory, memory_request.content)
+                    print(f"CASPER: {reply}")
+                    if conversations is not None:
+                        conversations.record_turn(
+                            [
+                                Message(role=Role.USER, content=line),
+                                Message(role=Role.ASSISTANT, content=reply),
+                            ]
+                        )
+                    continue
+
                 if engine is None:
                     response = await _echo_handler(request)
                     print(f"CASPER: {response.text}")
                     continue
+
                 print("CASPER: ", end="", flush=True)
                 started = time.monotonic()
                 characters = 0
-                async for text in engine.respond(line):
-                    printed = True
-                    characters += len(text)
-                    print(text, end="", flush=True)
+                history_before = len(engine.history)
+                if intelligence is not None:
+                    # The router picks the model; the engine streams the answer.
+                    async for text in intelligence.stream(request):
+                        printed = True
+                        characters += len(text)
+                        print(text, end="", flush=True)
+                    chosen = (
+                        intelligence.last_info.model
+                        if intelligence.last_info
+                        else model
+                    )
+                else:
+                    async for text in engine.respond(line):
+                        printed = True
+                        characters += len(text)
+                        print(text, end="", flush=True)
+                    chosen = model
                 print()
+                # The turn is recorded only now that the answer has finished.
+                # A failed request leaves no half-written transcript. The
+                # agent path's turn includes the tool messages, so the
+                # transcript reads back as the whole run.
+                if conversations is not None:
+                    conversations.record_turn(engine.history[history_before:])
                 logger.info(
                     "conversation turn completed",
                     extra={
                         "context": {
                             "request_id": request.request_id,
-                            "model": model,
+                            "model": chosen,
                             "seconds": round(time.monotonic() - started, 2),
                             "characters": characters,
                         }
@@ -300,6 +1016,8 @@ async def run(args: argparse.Namespace) -> int:
     )
 
     core = Core()
+    store: SQLiteMemoryStore | None = None
+    conversation_store: SQLiteConversationStore | None = None
     try:
         await core.start()
 
@@ -310,9 +1028,39 @@ async def run(args: argparse.Namespace) -> int:
 
         provider = _build_provider(config)
 
+        memory: MemoryService | None = None
+        if settings.memory_enabled:
+            store = SQLiteMemoryStore(data_dir / "memory.db")
+            memory = MemoryManager(store)
+
+        # The conversation store is a separate file from the memory store:
+        # one holds what was said, the other what is known.
+        conversations: ConversationManager | None = None
+        if settings.conversation_logging:
+            conversation_store = SQLiteConversationStore(data_dir / "conversations.db")
+            conversations = ConversationManager(conversation_store)
+
+        registry = _build_registry(config)
+        router = _build_router(config, registry) if config.provider_model else None
+
+        # The agents and the tools. The agent bundles are written out on
+        # first run so the owner can see what an agent is and change it; the
+        # tool registry holds the tools that exist.
+        agents = _build_agents(data_dir)
+        tools = _build_tools(config)
+
         text = " ".join(args.request).strip()
         if not text:
-            return await _interactive(provider, config.provider_model)
+            return await _interactive(
+                provider,
+                config.provider_model,
+                memory,
+                router,
+                conversations,
+                agents,
+                tools,
+                Path.cwd(),
+            )
 
         request = Request(text=text, source=Source.TEXT)
         with correlated(request.request_id):
@@ -320,7 +1068,7 @@ async def run(args: argparse.Namespace) -> int:
                 response = await _echo_handler(request)
             else:
                 response = await _ask_provider(
-                    provider, request, config.provider_model
+                    provider, request, config.provider_model, memory, router
                 )
             print(response.text)
             logger.info(
@@ -335,7 +1083,13 @@ async def run(args: argparse.Namespace) -> int:
         return 0
     finally:
         await core.stop()
+        if store is not None:
+            store.close()
+        if conversation_store is not None:
+            conversation_store.close()
         logger.info("casper stopped")
+        # The log file stays locked on Windows until its handler is closed.
+        close_handlers(logging.getLogger("casper"))
 
 
 def main(argv: list[str] | None = None) -> int:

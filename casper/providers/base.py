@@ -13,6 +13,7 @@ from typing import AsyncIterator, Protocol, Sequence, runtime_checkable
 
 from ..core.lifecycle import Health
 from ..core.models import Message
+from .events import EventKind, ProviderEvent, ToolSchema
 
 
 class Capability(StrEnum):
@@ -44,6 +45,11 @@ class Provider(Protocol):
 
     `complete` streams text deltas; it does not assemble them. The layer above
     decides how to present them and whether to record them.
+
+    `complete_events` is the richer form: the same stream, but carrying tool
+    calls and the provider's token usage as well as text (D24). It is
+    additive — a provider that only offers `complete` still works for plain
+    conversation, and the orchestrator falls back to it.
     """
 
     name: str
@@ -56,11 +62,22 @@ class Provider(Protocol):
         self, messages: Sequence[Message], *, model: str | None = None
     ) -> AsyncIterator[str]: ...
 
+    def complete_events(
+        self,
+        messages: Sequence[Message],
+        *,
+        model: str | None = None,
+        tools: Sequence[ToolSchema] = (),
+    ) -> AsyncIterator[ProviderEvent]: ...
+
     async def health(self) -> Health: ...
 
 
 __all__ = [
     "Capability",
+    "EventKind",
     "ModelInfo",
     "Provider",
+    "ProviderEvent",
+    "ToolSchema",
 ]

@@ -67,11 +67,20 @@ class Decision(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Message:
-    """One message in a conversation."""
+    """One message in a conversation.
+
+    * `tool_calls` — the tool calls an assistant message asked for. Empty for
+      every other role. The provider needs them to pair a result with the
+      call that asked for it.
+    * `tool_call_id` — the call a tool message answers. Empty for every other
+      role.
+    """
 
     role: Role
     content: str
     timestamp: datetime = field(default_factory=utcnow)
+    tool_calls: tuple["ToolCall", ...] = ()
+    tool_call_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,12 +141,18 @@ class ToolCall:
 
 @dataclass(frozen=True, slots=True)
 class ToolResult:
-    """The outcome of a tool invocation, returned to the model as a tool result."""
+    """The outcome of a tool invocation, returned to the model as a tool result.
+
+    `recoverable` says whether the model may reasonably try something else.
+    A denied permission is recoverable — the run continues and the model can
+    choose another path (ARCHITECTURE.md §3.17).
+    """
 
     call_id: str
     success: bool
     output: str = ""
     error: str | None = None
+    recoverable: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,13 +169,20 @@ class MemoryItem:
 
 @dataclass(frozen=True, slots=True)
 class PermissionDecision:
-    """The record of one permission decision."""
+    """The record of one permission decision.
+
+    `arguments` and `agent` are what the audit trail needs: a decision that
+    does not say *what* was asked for, or *who* asked, cannot be reviewed
+    afterwards.
+    """
 
     tool: str
     tier: PermissionTier
     decision: Decision
     reason: str = ""
     timestamp: datetime = field(default_factory=utcnow)
+    arguments: dict[str, Any] = field(default_factory=dict)
+    agent: str = ""
 
     @property
     def allowed(self) -> bool:
