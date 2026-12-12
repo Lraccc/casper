@@ -490,8 +490,9 @@ async def _read_raw(response: Any, cap: int) -> tuple[bytes, bool, bool]:
     return bytes(buffer[:cap]), truncated, True
 
 
-def _decode_body(raw: bytes, headers: Any) -> bytes:
-    """Decode a body that may have arrived compressed.
+def _decode_body(raw: bytes, headers: Any) -> tuple[bytes, bool]:
+    """Decode a body that may have arrived compressed, and say whether the
+    decoding failed.
 
     The bytes are the ones that came off the wire, already capped. The body
     may therefore be cut off part-way through a compressed document, which
@@ -501,10 +502,11 @@ def _decode_body(raw: bytes, headers: Any) -> bytes:
     import httpx2
 
     if not headers.get("content-encoding"):
-        return raw
+        return raw, False
 
     response = httpx2.Response(200, headers=headers, stream=httpx2.ByteStream(raw))
     out = bytearray()
+    failed = False
     try:
         for chunk in response.iter_bytes():
             out.extend(chunk)
@@ -512,9 +514,11 @@ def _decode_body(raw: bytes, headers: Any) -> bytes:
                 break
     except httpx2.DecodingError:
         # The document was cut off or is malformed. What decoded before the
-        # break is still the beginning of the page, so it is kept.
+        # break is still the beginning of the page, so it is kept, but the
+        # page is not the whole thing and the caller is told so.
+        failed = True
         logger.warning("the page could not be fully decoded", extra={"context": {}})
-    return bytes(out[:MAX_FETCH_BYTES])
+    return bytes(out[:MAX_FETCH_BYTES]), failed
 
 
 async def fetch(
@@ -610,7 +614,11 @@ async def fetch(
                     )
 
                 buffer, truncated, is_raw = await _read_raw(response, MAX_FETCH_BYTES)
-                raw = _decode_body(buffer, response.headers) if is_raw else buffer
+                undecodable = False
+                if is_raw:
+                    raw, undecodable = _decode_body(buffer, response.headers)
+                else:
+                    raw = buffer
             finally:
                 await response.aclose()
 
@@ -628,6 +636,8 @@ async def fetch(
                 lines.append(f"(followed {redirects} redirect(s))")
             if truncated:
                 lines.append(f"(the page was cut off at {MAX_FETCH_BYTES} bytes)")
+            if undecodable:
+                lines.append("(the page could not be fully decoded)")
             if text:
                 lines.append("")
                 lines.append(text)

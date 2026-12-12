@@ -911,6 +911,25 @@ class TestTheLimits:
         assert "the quick brown fox" in out
         assert "cut off" not in out
 
+    async def test_a_body_that_cannot_be_decoded_says_so(self):
+        """A page that claims to be compressed but is not is reported, not
+        silently returned as an empty page."""
+        raw = b"plain text that is not gzip at all"
+
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(
+                200,
+                headers={"Content-Type": "text/plain", "Content-Encoding": "gzip"},
+                stream=httpx2.ByteStream(raw),
+            )
+
+        out = await fetch(
+            "https://example.com/broken",
+            resolver=resolver_for(PUBLIC),
+            transport=transport_for(handler),
+        )
+        assert "could not be fully decoded" in out
+
     def test_the_timeouts_have_ceilings(self):
         assert MAX_CONNECT_TIMEOUT_SECONDS == 10.0
         assert MAX_READ_TIMEOUT_SECONDS == 30.0
