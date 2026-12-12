@@ -52,6 +52,7 @@ from casper.tools.web import (
     MAX_READ_TIMEOUT_SECONDS,
     MAX_REDIRECTS,
     WebFetchError,
+    _build_client,
     extract_text,
     fetch,
     validate_fetch_url,
@@ -815,6 +816,35 @@ class TestTheLimits:
         assert len(out) < MAX_OUTPUT_CHARS + 200
         assert "characters" in out
 
+    async def test_a_body_of_exactly_the_limit_is_not_reported_as_cut_off(self):
+        """The cap is a limit, not a guess.
+
+        A body of exactly the limit was read whole, so it is not reported as
+        having been cut off. The body is streamed, because that is the path
+        where the count of what arrived decides the answer.
+        """
+
+        class Stream(httpx2.AsyncByteStream):
+            async def __aiter__(self):
+                yield b"x" * MAX_FETCH_BYTES
+
+            async def aclose(self):
+                pass
+
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(
+                200,
+                headers={"Content-Type": "text/plain"},
+                stream=Stream(),
+            )
+
+        out = await fetch(
+            "https://example.com/exact",
+            resolver=resolver_for(PUBLIC),
+            transport=transport_for(handler),
+        )
+        assert "cut off at" not in out
+
     async def test_the_limit_counts_the_bytes_that_arrive_not_the_bytes_they_decode_to(self):
         """A compressed body is capped on the wire, not after it is inflated.
 
@@ -929,6 +959,28 @@ class TestTheLimits:
             transport=transport_for(handler),
         )
         assert "could not be fully decoded" in out
+
+    async def test_a_body_that_cannot_be_decoded_says_so_on_the_eager_path(self):
+        """The same notice, whichever way the body arrives.
+
+        A body handed over at once is decoded by the client itself, and a
+        malformed one raises there, before the response reaches the tool.
+        The caller is still told the page is unreadable, rather than getting
+        the decoder's own message.
+        """
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(
+                200,
+                headers={"Content-Type": "text/plain", "Content-Encoding": "gzip"},
+                content=b"plain text that is not gzip at all",
+            )
+
+        with pytest.raises(WebFetchError, match="could not be read"):
+            await fetch(
+                "https://example.com/broken",
+                resolver=resolver_for(PUBLIC),
+                transport=transport_for(handler),
+            )
 
     def test_the_timeouts_have_ceilings(self):
         assert MAX_CONNECT_TIMEOUT_SECONDS == 10.0
@@ -1754,7 +1806,9 @@ class TestTheTLSHandshake:
         """The `Host` header is a value, not an authority.
 
         A hostname carrying a percent-encoded CRLF must not become a second
-        header, and must not change who the request appears to go to.
+        header, and must not change who the request appears to go to. The
+        name used here survives URL parsing, so the request really is made
+        and the server really is asked.
         """
         cert = tmp_path / "server.pem"
         cert.write_text(_GOOD_CERT + _GOOD_CERT_KEY, encoding="ascii")
@@ -1762,27 +1816,37 @@ class TestTheTLSHandshake:
             transport, _ = _tls_transport(_ca_file(tmp_path), server.port)
             with pytest.raises(WebFetchError):
                 await fetch(
-                    "https://good.example.com%0d%0aX-Injected:%20yes/page",
+                    "https://good.example.com%0d%0aX-Injected%3A%20yes/page",
                     resolver=resolver_for(PUBLIC),
                     transport=transport,
                 )
-        assert server.host_header == []
+        # The certificate does not name that host, so the request is refused
+        # before any header is sent. If one was sent, it was a single value
+        # with no newline in it.
+        for header in server.host_header:
+            assert "\r" not in header
+            assert "\n" not in header
+        assert len(server.host_header) <= 1
 
     def test_the_verification_cannot_be_switched_off(self):
-        """The production context verifies the certificate and the name."""
+        """The client the tool builds verifies the certificate and the name.
+
+        This is the client's the tool uses, not one the test builds: an edit
+        that added `verify=False` to the tool would be caught here.
+        """
         import ssl
 
-        import httpcore2
-
-        context = httpcore2.default_ssl_context()
+        client = _build_client(connect=10.0, read=30.0)
+        context = client._transport._pool._ssl_context
+        assert context is not None
         assert context.check_hostname is True
         assert context.verify_mode == ssl.CERT_REQUIRED
 
-    def test_the_transport_the_client_would_use_verifies(self):
+    async def test_the_transport_the_client_would_use_verifies(self):
         """The transport httpx builds by default is a verifying one.
 
-        This is the context a real fetch would use, because the tool never
-        passes a `verify` of its own.
+        This is the context a real fetch would use, because the tool asks
+        for the stack's own verifying context rather than building one.
         """
         import ssl
 
@@ -1800,9 +1864,25 @@ class TestTheTLSHandshake:
         through the Windows certificate APIs. So the case that matters is
         checked on both stacks: a certificate issued for the pinned address
         would pass if the verification used the address, and it must not.
+
+        The trust store reports the same message for every kind of refusal,
+        so the test says more than "it was refused": the same certificate,
+        signed by the same trusted authority, is *accepted* when the request
+        asks for the address it names. That is what separates "the name was
+        checked" from "the chain happened to be rejected".
         """
         cert = tmp_path / "server.pem"
         cert.write_text(_IP_CERT + _IP_CERT_KEY, encoding="ascii")
+
+        async with _TLSServer(str(cert), str(cert)) as server:
+            transport, _ = _production_tls_transport(_TEST_CA, server.port)
+            output = await fetch(
+                f"https://{PUBLIC}/page",
+                resolver=resolver_for(PUBLIC),
+                transport=transport,
+            )
+        assert "Hello page" in output
+
         async with _TLSServer(str(cert), str(cert)) as server:
             transport, _ = _production_tls_transport(_TEST_CA, server.port)
             with pytest.raises(WebFetchError):

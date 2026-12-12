@@ -465,29 +465,41 @@ def _is_text(media: str) -> bool:
     return media.startswith("text/") or media in TEXT_TYPES
 
 
-async def _read_raw(response: Any, cap: int) -> tuple[bytes, bool, bool]:
+async def _read_raw(response: Any, cap: int) -> tuple[bytes, bool, bool, bool]:
     """The bytes that arrive over the connection, capped, whether the body
-    was cut off, and whether those bytes still need decoding.
+    was cut off, whether those bytes still need decoding, and whether the
+    body could not be decoded at all.
 
     The raw bytes are read rather than the decoded ones, so the cap counts
     what came over the wire: a server that compresses, or that pads a body
     with blocks that inflate to nothing, must not be able to make CASPER
     pull an unbounded body.
     """
+    import httpx2
+
     if response.is_stream_consumed:
-        # The body was handed over at once rather than streamed, and has
-        # already been decoded. It is capped here in the same way.
-        content = response.content
-        return content[:cap], len(content) > cap, False
+        # The body was handed over at once rather than streamed, and the
+        # client has already decoded it. It is capped here in the same way.
+        try:
+            content = response.content
+        except httpx2.DecodingError:
+            # The body claimed to be compressed and was not. The page is
+            # unreadable, and the caller is told so rather than being given
+            # an opaque error.
+            logger.warning("the page could not be fully decoded", extra={"context": {}})
+            return b"", False, False, True
+        return content[:cap], len(content) > cap, False, False
 
     buffer = bytearray()
     truncated = False
     async for chunk in response.aiter_raw(chunk_size=16 * 1024):
         buffer.extend(chunk)
-        if len(buffer) >= cap:
+        if len(buffer) > cap:
+            # Only a body that is *longer* than the cap was cut off. A body
+            # of exactly the cap was read whole.
             truncated = True
             break
-    return bytes(buffer[:cap]), truncated, True
+    return bytes(buffer[:cap]), truncated, True, False
 
 
 def _decode_body(raw: bytes, headers: Any) -> tuple[bytes, bool]:
@@ -521,6 +533,43 @@ def _decode_body(raw: bytes, headers: Any) -> tuple[bytes, bool]:
     return bytes(out[:MAX_FETCH_BYTES]), failed
 
 
+def _build_client(
+    *,
+    connect: float,
+    read: float,
+    transport: Any = None,
+) -> Any:
+    """The HTTP client the fetch uses.
+
+    It is built here, in one place, so that the certificate verification is
+    a property of the tool rather than of whatever the caller happens to
+    pass in. The verifying context is the one the HTTP stack would build by
+    itself — truststore on Windows — and it is asked for explicitly, so that
+    a later edit cannot quietly turn the verification off.
+    """
+    import httpx2
+    import httpcore2
+
+    return httpx2.AsyncClient(
+        timeout=httpx2.Timeout(connect=connect, read=read, write=read, pool=connect),
+        transport=transport,
+        # The client does not follow redirects: each destination has to be
+        # checked, and the client's own redirect handling cannot do that.
+        follow_redirects=False,
+        # A proxy would resolve the hostname itself, which is exactly the
+        # second resolution the pinning is there to prevent.
+        trust_env=False,
+        # No connection is reused. A pooled connection belongs to the host
+        # it was opened for, and a second hostname on the same address must
+        # not inherit its TLS session.
+        limits=httpx2.Limits(max_connections=4, max_keepalive_connections=0),
+        # The certificate is checked against the hostname, and it is checked
+        # at all. The context is the stack's own verifying one, built with
+        # the hostname check on and the certificate required.
+        verify=httpcore2.default_ssl_context(),
+    )
+
+
 async def fetch(
     url: str,
     *,
@@ -539,20 +588,7 @@ async def fetch(
     connect = min(float(connect_timeout), MAX_CONNECT_TIMEOUT_SECONDS)
     read = min(float(read_timeout), MAX_READ_TIMEOUT_SECONDS)
 
-    client = httpx2.AsyncClient(
-        timeout=httpx2.Timeout(connect=connect, read=read, write=read, pool=connect),
-        transport=transport,
-        # The client does not follow redirects: each destination has to be
-        # checked, and the client's own redirect handling cannot do that.
-        follow_redirects=False,
-        # A proxy would resolve the hostname itself, which is exactly the
-        # second resolution the pinning is there to prevent.
-        trust_env=False,
-        # No connection is reused. A pooled connection belongs to the host
-        # it was opened for, and a second hostname on the same address must
-        # not inherit its TLS session.
-        limits=httpx2.Limits(max_connections=4, max_keepalive_connections=0),
-    )
+    client = _build_client(connect=connect, read=read, transport=transport)
 
     current = url
     redirects = 0
@@ -613,8 +649,9 @@ async def fetch(
                         hint="CASPER reads HTML and plain text only",
                     )
 
-                buffer, truncated, is_raw = await _read_raw(response, MAX_FETCH_BYTES)
-                undecodable = False
+                buffer, truncated, is_raw, undecodable = await _read_raw(
+                    response, MAX_FETCH_BYTES
+                )
                 if is_raw:
                     raw, undecodable = _decode_body(buffer, response.headers)
                 else:
@@ -652,6 +689,13 @@ async def fetch(
         raise WebFetchError(
             f"the page did not answer in time: {exc}",
             hint=f"a fetch waits at most {connect:.0f}s to connect and {read:.0f}s to read",
+        ) from exc
+    except httpx2.DecodingError as exc:
+        # The body claimed to be compressed and was not. The page is
+        # unreadable, and saying so is more use than the decoder's message.
+        raise WebFetchError(
+            "the page could not be read",
+            hint="the page said it was compressed but the content was not",
         ) from exc
     except httpx2.RequestError as exc:
         raise WebFetchError(f"the page could not be fetched: {exc}") from exc

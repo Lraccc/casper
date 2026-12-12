@@ -39,11 +39,19 @@
 > certificate issued for the pinned address is refused, and an untrusted
 > authority is refused. The same cases run against the production trust
 > context. A mutation check confirms the tests are not vacuous: of the twelve
-> tests in that class, removing the SNI extension makes nine fail (six of them
-> with "IP address mismatch", three with the truststore chain error), and
-> pointing the SNI at the pinned address instead of the hostname fails the
-> same nine. The three that survive are the ones that check the trust
+> tests in that class, removing the SNI extension makes nine fail — two with
+> "IP address mismatch" on the OpenSSL path, two with the truststore chain
+> error, and five because the server never saw the expected server name —
+> and pointing the SNI at the pinned address instead of the hostname fails
+> the same nine. The three that survive are the ones that check the trust
 > context's own properties, which do not depend on the server name.
+>
+> **Follow-up after the independent review.** The reviewer found that the
+> tool's own client construction was never exercised: every test supplied its
+> own transport, so `verify=False` on the tool's client passed the whole
+> suite. The client is now built in one place (`_build_client`) with the
+> stack's verifying context asked for explicitly, and a test asserts on the
+> context that client actually holds.
 >
 > **Live verification is BLOCKED:** it needs a Tavily API key in the OS
 > keychain under the name `tavily`, which the owner must add themselves.

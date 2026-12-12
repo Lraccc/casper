@@ -586,6 +586,8 @@ The test suite proves this with a **real TLS handshake** against a local server,
 
 **Every redirect is checked the same way.** The HTTP client does not follow redirects at all; CASPER follows them itself, at most five, and each destination is resolved, checked and pinned again before it is requested. A redirect to a private address is refused, not followed.
 
+**The certificate check is the tool's own.** The HTTP client is built in one place, with the stack's verifying context asked for explicitly — truststore on Windows — rather than left to whatever a caller might pass in. The context has the hostname check on and the certificate required, and a test asserts on the context that client actually holds, so an edit that switched the verification off would fail the suite rather than ship quietly.
+
 **The response is read with a limit, and the timeouts are bounded.** The body is streamed and stopped at 512 KiB of the bytes that arrive over the wire rather than downloaded whole — the cap is on the wire, not on what those bytes decode to, so a server cannot make CASPER pull an unbounded body by compressing it or by padding it with blocks that inflate to nothing. The extracted text is capped at 20,000 characters; the connect timeout is at most 10 seconds and the read timeout at most 30, and a configured timeout may lower them but never raise them.
 
 **The extracted text is data.** The extraction drops `<script>`, `<style>`, `<head>`, `<template>` and `<svg>`, and drops elements the page hides with the `hidden` attribute or a hiding `style` — text the page does not show the reader is not part of the readable text. The title and the source URL are kept, and they live inside the fence, so a page cannot masquerade as something CASPER said.
