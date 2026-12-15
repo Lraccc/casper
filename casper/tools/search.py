@@ -208,7 +208,7 @@ def web_search_tool(provider: SearchProvider) -> ToolDefinition:
     async def handler(arguments: dict[str, Any], scope: Any) -> str:
         return await web_search(arguments, scope, provider)
 
-    def target_detail(arguments: dict[str, Any]) -> str:
+    def target_detail(arguments: dict[str, Any], scope: Any = None) -> str:
         """The exact query and what it costs, for the owner's approval prompt."""
         query = arguments.get("query")
         if not isinstance(query, str):

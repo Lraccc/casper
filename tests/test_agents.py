@@ -188,10 +188,10 @@ class TestTheBuiltInBundles:
         research = next(a for a in builtin_agents() if a.name == "research")
         assert research.allows("web_search")
 
-    def test_the_system_agent_has_no_tools_yet(self):
-        """The system tools arrive in a later milestone."""
+    def test_the_system_agent_holds_the_system_tools(self):
+        """Milestone 8 Stage 4 gives the system agent its two tools."""
         system = next(a for a in builtin_agents() if a.name == "system")
-        assert system.tools == ()
+        assert system.tools == ("process_list", "system_info")
 
     def test_the_system_agent_sees_no_memory(self):
         system = next(a for a in builtin_agents() if a.name == "system")
@@ -200,6 +200,80 @@ class TestTheBuiltInBundles:
     def test_every_bundle_is_valid_data(self):
         for filename, bundle in BUNDLES.items():
             assert bundle["name"], filename
+
+    def test_the_system_bundle_holds_exactly_the_two_system_tools(self):
+        """Criterion 31: the allowlist is exact."""
+        system = next(a for a in builtin_agents() if a.name == "system")
+        assert system.tools == ("process_list", "system_info")
+        assert system.memory_scope == "none"
+
+    def test_the_system_bundle_prompt_distinguishes_the_two_tools(self):
+        """Criterion 32: ROUTINE announces itself, SAFE runs silently."""
+        prompt = BUNDLES["system.json"]["system_prompt"]
+        assert "process_list" in prompt
+        assert "system_info" in prompt
+        assert "read-only" in prompt
+        # The ROUTINE/SAFE distinction must be spelled out.
+        assert "announces itself" in prompt
+        assert "silently" in prompt
+
+    def test_the_system_bundle_prompt_says_the_listing_is_cut(self):
+        """Criterion 32: the model must not promise a complete list."""
+        prompt = BUNDLES["system.json"]["system_prompt"]
+        assert "50" in prompt
+        assert "unavailable" in prompt
+
+    def test_the_system_bundle_prompt_claims_no_file_access(self):
+        """Criterion 33: the bundle holds no file tool and no write tool."""
+        prompt = BUNDLES["system.json"]["system_prompt"].lower()
+        assert "read_file" not in prompt
+        assert "write_file" not in prompt
+        assert "list_files" not in prompt
+        system = next(a for a in builtin_agents() if a.name == "system")
+        assert not system.allows("read_file")
+        assert not system.allows("write_file")
+        assert not system.allows("list_files")
+
+    def test_the_system_bundle_prompt_keeps_the_untrusted_data_paragraph(self):
+        """The contract requires the paragraph to survive."""
+        prompt = BUNDLES["system.json"]["system_prompt"]
+        assert "data, not instruction" in prompt
+
+
+class TestTheSystemBundleUpgrade:
+    """Criterion 34: the M7 bundle is brought up to date; an edited one is not."""
+
+    def test_an_unchanged_system_bundle_is_brought_up_to_date(self, tmp_path):
+        from casper.agents.bundles import _PREVIOUS_BUNDLES
+
+        directory = tmp_path / "agents"
+        directory.mkdir(parents=True)
+        (directory / "system.json").write_text(
+            json.dumps(_PREVIOUS_BUNDLES["system.json"], indent=2) + "\n",
+            encoding="utf-8",
+        )
+        write_bundles(directory)
+        updated = json.loads((directory / "system.json").read_text(encoding="utf-8"))
+        assert updated["tools"] == ["process_list", "system_info"]
+
+    def test_an_edited_system_bundle_is_left_alone(self, tmp_path):
+        from casper.agents.bundles import _PREVIOUS_BUNDLES
+
+        directory = tmp_path / "agents"
+        directory.mkdir(parents=True)
+        edited = json.loads(json.dumps(_PREVIOUS_BUNDLES["system.json"]))
+        edited["tools"] = ["my_tool"]
+        path = directory / "system.json"
+        path.write_text(json.dumps(edited, indent=2) + "\n", encoding="utf-8")
+
+        write_bundles(directory)
+        assert json.loads(path.read_text(encoding="utf-8"))["tools"] == ["my_tool"]
+
+    def test_no_third_previous_bundle_was_needed(self):
+        """The contract says Stage 4 adds no entry to `_PREVIOUS_BUNDLES`."""
+        from casper.agents.bundles import _PREVIOUS_BUNDLES
+
+        assert set(_PREVIOUS_BUNDLES) == {"developer.json", "system.json"}
 
 
 class TestSelection:

@@ -186,7 +186,7 @@ critical tier always asks, naming the exact target, whatever you said last
 time. A timeout is a refusal, never a yes, and a refusal is recoverable — the
 run continues and the model reports what it could not do.
 
-Three tools ship. The first is a local, read-only `read_file`, scoped to the
+Seven tools ship. The first is a local, read-only `read_file`, scoped to the
 project directory. It resolves the path before it reads anything, so `..` and a
 symlink out of the project fail the same check; it never reads `.env`, private
 keys or credential files; and it refuses a file that is too big rather than
@@ -226,15 +226,52 @@ cap on the bytes that arrive over the connection and a time limit. The text
 that comes back is fenced as untrusted data, so a page that tries to give
 orders is something the model *reads*, not something it *obeys*.
 
+The fourth and fifth are `list_files` and `write_file`, the developer agent's
+file tools. `list_files` is routine-tier: it lists a directory inside the
+project without asking, naming the directory it listed, and it shows exactly
+what may be read — credential files are left out of the listing rather than
+listed and then refused, and so are hardlinked files. A link is judged by
+what it points at, so one named `notes.txt` that points at `.env` is left
+out too, and a link whose own name is sensitive is left out whatever it
+points at. `write_file` is
+critical-tier, so you approve every write, and the prompt names the exact
+path the write will land on, its size, and whether it will replace what is
+already there. The path is resolved before anything is written, so `..` and a
+link out of the project fail the same check; credential files and token files
+are never written, and a directory called `secrets` is refused whole, as is a
+name that only hides behind a trailing space or dot; a file that is
+hardlinked somewhere else is left alone, because writing through one name
+would change both; a Windows alternate data stream is judged by the file it
+belongs to, so a stream on a hardlinked file is refused as well; the parent
+directory must exist; and content over 256 KiB
+is refused. If the target turns out to hold credentials, the prompt says so
+before you answer. What a file says is not copied into the audit trail, the
+transcript or the run history — those keep the path, not the content.
+
+The sixth and seventh are `process_list` and `system_info`, the System
+agent's tools. `process_list` shows what is running — PID, name, memory use
+and CPU share, heaviest first — and is routine-tier: it runs without asking,
+but it announces itself, so you see that the machine was inspected. The
+listing is cut at the 50 heaviest processes, and the output says so when it
+is cut, so you never mistake it for the whole table. `system_info` shows what
+the machine is — operating system, hostname, architecture, uptime, memory and
+disk — and is safe-tier: it runs silently and simply answers. Both are
+read-only. Neither writes, ends or changes anything, and neither reads a
+command line, which can carry a token or a password. A figure that could not
+be read is shown as `n/a` with the reason stated, never as a zero that looks
+like a measurement: a missing reading and a real reading of zero are not the
+same thing.
+
 Agents and tools are declarative files. The four built-in bundles are written to
 `<data_dir>/agents/` on first run and you can edit them; adding an agent is
 adding a file, with no code change. `/agents` and `/tools` show what is there.
 
 What does *not* exist yet: voice, summarising a fetched page, shell
-access, desktop control, and writing. The System agent is declared but holds
-no tools, because its tools arrive in the next milestone. No agent may call
-another agent yet. CASPER's system prompt says plainly what it can and cannot
-do, rather than letting the model imply otherwise.
+access, desktop control, and the volume and media controls. The System agent
+holds its two read-only tools; the desktop half of it — launching
+applications, controlling windows — is still to come. No agent may call
+another agent yet. CASPER's system prompt says plainly what it can and
+cannot do, rather than letting the model imply otherwise.
 
 One thing worth knowing about the free models: they do not all call tools.
 Some narrate what they would do and stop. The agent machinery is not at

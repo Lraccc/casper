@@ -200,6 +200,15 @@ class ToolExecutor:
             return None, None
         return Path(base).resolve(), None
 
+    def scope_for(self, definition: ToolDefinition) -> Path | None:
+        """The directory a tool would run in, or `None`.
+
+        The approval prompt asks about what the tool will really do, so it
+        needs the same directory the handler will get.
+        """
+        scope, error = self._resolve_scope(definition)
+        return None if error is not None else scope
+
     def _truncate(self, output: str) -> str:
         """Keep the output within the limit, and say when it was cut."""
         if len(output) <= self.max_output_chars:

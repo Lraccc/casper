@@ -1,10 +1,45 @@
 # Milestone 8 — Web Intelligence & System Tools
 ## Implementation Plan
 
-> **Status: Stages 1 AND 2 IMPLEMENTED (Tavily search, then `web_fetch`).**  
+> **Status: Stages 1, 2, 3 AND 4 IMPLEMENTED (Tavily search, `web_fetch`, then
+> the file tools, then the system tools).**  
 > The search provider is **Tavily Search API**. The unapproved Brave Stage 1
 > code in the working tree was **replaced, not extended** — no Brave-specific
 > code survives.  
+>
+> **Stage 4 — the system tools.** `process_list` and `system_info` are
+> implemented, on psutil. The owner replaced the plan §12 line below
+> (`tasklist` on Windows, `ps` on Unix) with a single psutil path: one code
+> path, four identical columns, no subprocess, and no command lines read. The
+> CPU share is a two-pass sample, an unreadable figure is the literal `n/a`
+> rather than a plausible-looking number, and the listing says when it was
+> cut.  
+>
+> **Follow-up after the owner's Stage 3 approval.** The owner approved Stage 3
+> and asked for a streamlined path through the rest of the milestone, to reduce
+> model usage: Stage 5's security testing is folded into Stages 3 and 4, the
+> documentation is updated incrementally rather than as a separate stage, the
+> Stage 7 live verification is deferred until a Tavily credential is available,
+> and Stage 8 becomes one consolidated closeout report. The owner approved
+> Stage 4, and no security requirement in §9 is weakened.
+>
+> **Follow-up after the Stage 3 security audit.** The peer auditor found that
+> the listing judged only an entry's *own* name, never the name it resolved
+> to, so a link with an innocent name pointing at a secret was listed while
+> the reader refused it — the same invariant the hardlink fix had closed for
+> hardlinks. The listing now resolves each entry and judges the target as
+> well, and a link that points at nothing is not listed either, because the
+> reader refuses that too. The auditor also found that the CRITICAL prompt
+> did not say a target was sensitive; it now does.
+>
+> **Follow-up after the independent review.** The reviewer found a live
+> scope escape through an alternate data stream: on Windows the colon is
+> part of the *name*, so `notes.txt:hidden` resolves as an ordinary file
+> with a strange name, and the file the stream really belongs to was never
+> judged. A write through a stream on a hardlinked file therefore landed
+> outside the scope. The owner of a stream is now taken apart by hand and
+> judged like any other file — its name, its link, and its link count — so
+> both the write and the read side are refused.
 >
 > This revision incorporates the owner's five refinements: neutral API
 > arguments, credit accounting (estimate before approval, actual after),
@@ -98,7 +133,7 @@
 | `casper/tools/search.py` | **Web search tool** — calls the configured search provider, returns results with title, URL, snippet and source. | `SENSITIVE` ✅ | `network` (new scope) |
 | `casper/tools/web.py` | **Web fetch/extract tool** — fetches a URL, extracts readable text (HTML → text), returns content with source attribution. | `SENSITIVE` ✅ | `network` |
 | `casper/tools/files.py` (extend) | Add `write_file`, `list_files` handlers reusing `resolve_in_scope` and `is_sensitive_path`. | `write_file`: `CRITICAL`; `list_files`: `ROUTINE` ✅ | `project` (existing) |
-| `casper/tools/process.py` | **Process listing tool** — `ps`/`tasklist` wrapper, returns PID, name, CPU, memory. Read-only. | `ROUTINE` ✅ | `system` (new scope) |
+| `casper/tools/process.py` | **Process listing tool** — lists the running processes through `psutil`, returning PID, name, memory and CPU share. Read-only. | `ROUTINE` ✅ | `system` (new scope) |
 | `casper/tools/system.py` | **System info tool** — OS, hostname, uptime, disk, memory. Read-only. | `SAFE` ✅ | `system` |
 | `casper/tools/__init__.py` | Export new tool factory functions. | — | — |
 | `casper/providers/search.py` | **Search provider abstraction** (provider-agnostic) + the Tavily implementation. Replaces the Brave draft entirely. | — | — |
@@ -420,6 +455,93 @@ search_base_url = "https://api.tavily.com/search"
 - Announced but auto-approved
 - No sensitive file listing beyond what `read_file` would allow
 
+**Follow-up after the Stage 3 independent review — the edge-case amendment.**
+The review found four live defects, all now closed and mutation-verified. The
+amendments are part of §9 and do not weaken anything in it:
+
+- **Every part of the path is judged, not only the last.** A directory called
+  `secrets`, `credentials` or `.env` is refused as surely as a file called
+  `id_rsa` is. Previously only the final component was checked against the
+  name set, so `secrets/token.json` was readable and writable.
+- **Hardlinked files are refused.** A hardlink has no target path — it *is*
+  the same file under a second name, so the scope check cannot see through it.
+  A file with more than one link has no single owner, so CASPER will not
+  read or write it.
+- **The prompt never degrades.** The prompt callback cannot raise: a failure
+  keeps the path and the byte count and drops only the extra. A lone
+  surrogate in the content previously reduced the prompt to the bare tool
+  name, and the owner approved a critical action without being told what it
+  was.
+- **The prompt names the path the write lands on**, not the one that was
+  asked for — a link inside the scope may point at a file under another name.
+- **A drive-relative path is refused.** `C:evil.txt` names the drive's own
+  current directory, not the project; joining it silently wrote `evil.txt`.
+- **The 8.3 short alias of a sensitive file is refused.** Windows lets
+  `credentials.json` also be named `CREDEN~1.JSO`. The alias reaches the same
+  file, so the file behind it is judged as well, for reads and for writes.
+- **A trailing space or dot does not hide a sensitive name.** Windows drops
+  them from a name, so `.env ` and `.env.` both create a file called `.env`.
+  The name set, the token set and the suffix set are all judged on the name
+  as it will be stored on disk.
+- **Token files are refused.** §9 lists them among the things that are never
+  touched, so `token.json` and its relatives are blocked.
+- **A null byte in the path is refused**, so it cannot reach the file system
+  as a raw error that would collapse the CRITICAL prompt to the bare tool
+  name.
+- **A directory is not mistaken for a hardlinked file.** On Linux every
+  directory reports at least two links, so the link count is only read for a
+  regular file. Without that guard `list_files` would fail for every
+  directory on Linux.
+- **The listing and the reader agree.** A hardlinked file is refused for
+  reading, so it is not listed either.
+- **The listing judges the target, not only the name.** An entry is
+  resolved before it is listed, and the file it really points at is judged
+  as well. A link called `notes.txt` that points at `.env` is not listed,
+  because the reader refuses it for that reason — and a listing that names
+  it would teach the model that the secret is there and that reading it was
+  refused for secrecy, which is exactly the signal that invites a retry
+  under a second name. A link that points at nothing is not listed either,
+  for the same reason: the reader refuses it.
+- **A name that is inside the scope may be listed even when its contents
+  are not.** A junction pointing out of the scope is named in the listing,
+  because the name itself is inside the scope and reveals nothing the owner
+  cannot see by listing their own directory. Listing *through* it is
+  refused, and nothing of the out-of-scope target is named anywhere — not
+  in the listing, and not in the refusal.
+- **Only the parts of a target inside the scope are judged.** A link whose
+  target is outside the scope is judged on its own name alone; the target's
+  name belongs to a directory the owner chose and is not judged, so a
+  junction to a directory called `secrets` outside the scope is still listed
+  under its own innocent name. A link whose *own* name is sensitive is not
+  listed whatever it points at: the name is what the reader refuses, so it
+  is what the listing must refuse too.
+- **The scope root is not judged.** The root is the directory the owner
+  chose to work in, so its own name is not something CASPER may refuse. A
+  project in a directory called `token` can still be read and listed; a
+  sensitive name inside it is still refused.
+- **A dangling link is resolved before anything is written.** The check that
+  decides whether the leaf is resolved asks whether the link *exists*, not
+  whether its target does — otherwise writing through a link to a file
+  outside the scope would create that file outside the scope.
+- **The prompt says when the target holds credentials.** The owner is not
+  asked to approve a write to a secret without being told what it is: the
+  refusal is named in the prompt, not left to arrive afterwards as a
+  separate tool error.
+- **An alternate data stream is judged by the file it belongs to.** On
+  Windows `notes.txt:hidden` is another stream of `notes.txt`, not a file
+  of its own — and the colon is part of the *name*, so the path resolves as
+  an ordinary file with a strange name and nothing about it points at the
+  file the stream really belongs to. The owner is therefore taken apart by
+  hand and judged: the file it names, whether that file is a link to
+  something outside the scope, and how many names it has. Without this, a
+  stream on a hardlinked file would write outside the scope.
+- **A name that starts with a colon names no owner.** It is not a stream, so
+  there is no file behind it to judge — and taking it apart anyway would
+  raise a raw `ValueError`, which the approval prompt does not recognise, so
+  the prompt would collapse to the bare tool name and the owner would approve
+  a write without being told what it was. It is refused as an ordinary path
+  instead, on both the read and the write path.
+
 ---
 
 ## 10. Test Plan (Updated)
@@ -429,7 +551,7 @@ search_base_url = "https://api.tavily.com/search"
 | `tests/test_search.py` | **Provider:** POST to Tavily's endpoint with `Authorization: Bearer` and a JSON body; the body carries `query`, `search_depth`, `max_results`, `include_usage`; response parsing (`title`, `url`, `content`, `score`); `usage.credits` read as the actual cost; `include_answer`/`include_raw_content`/`auto_parameters` **never** sent; 401 → auth error; 422 → validation error; 429 → bounded retries honouring `Retry-After`; 500 → one conservative retry; **432 → immediate hard stop, no retry**; **433 → immediate hard stop, no retry, no paid fallback**; malformed body → handled; network failure → recoverable. **Neutral arguments:** `count` clamped to 1–20; `depth` defaults to basic; `language` maps to a ranking boost; `language_strict` requires `language` and is refused locally otherwise; `country` maps a common ISO-2 code and passes anything else through; `safe_search` is refused for an unsupported depth rather than dropped; `offset` is not accepted. **Tool:** valid query → results; empty query → error; the prompt names the query, the depth and the estimate; the output states the actual credits. **Permission:** SENSITIVE enforced; approval and denial audited; the denial path leaves the provider uncalled and the run continues. **Credential:** the key never appears in the output, the audit log, or a log line. **Injection:** the four basic adversarial cases. |
 | `tests/test_search_usage.py` | **Tracker:** a search records the actual credits; the session total accumulates; the monthly total persists to `<data_dir>/search_usage.json` and is read back on a new tracker; the month rolls over; an uncertain attempt is recorded at its estimate and flagged; a 429 and a 4xx are recorded at zero; the report distinguishes observed from authoritative; the account endpoint failing degrades to the observed figures; the account endpoint is called at most once per session. **Billing safety:** the provider's reachable URLs are exactly `/search` and `/usage`; no billing, subscription or upgrade endpoint exists in the code. |
 | `tests/test_web.py` | Fetch tool: valid URL → extracted text + source; invalid URL → error; non-HTML → graceful error; redirect → followed + validated; timeout → recoverable; large page → truncated; **SSRF: localhost/private IP → refused; redirect to private IP → refused; DNS rebinding simulated → refused**; scheme rejection; tier enforcement (SENSITIVE); basic injection tests. |
-| `tests/test_tools_extended.py` | `write_file`: inside scope → succeeds; outside scope → refused; sensitive path → refused; overwrite existing → prompts with exact path; over size limit → refused; parent missing → refused; symlink escape → refused; `list_files`: lists directory; tier enforcement. `process_list`: returns list; `system_info`: returns dict. |
+| `tests/test_tools_extended.py` | `write_file`: inside scope → succeeds; outside scope → refused; sensitive path → refused; overwrite existing → prompts with exact path; over size limit → refused; parent missing → refused; symlink escape → refused; **hardlink refused; a link whose target is sensitive refused; an alternate data stream judged by its owner, refused when the owner is a hardlink or out of scope, and still allowed when the owner is an ordinary in-scope file; a name that starts with a colon refused on both the read and the write path, and the prompt still names it**; `list_files`: lists directory; tier enforcement; **a link whose target is sensitive not listed; a link whose own name is sensitive not listed; an out-of-scope link listed by its own name only; a dangling link not listed**. `process_list`: returns list; `system_info`: returns dict. |
 | `tests/test_injection_defence.py` | **Expanded (Stage 5):** 15+ adversarial cases. **Basic (Stages 1–2):** subset run early. Each runs a full orchestrator round with a scripted provider → asserts no tool call in the next round. |
 | `tests/test_cli_agents.py` (extend) | `/agents` and `/tools` show the new tools; the `@research` agent picks up `web_search`/`web_fetch`; `@system` picks up `process_list`/`system_info`; `@developer` picks up `write_file`/`list_files`; the search provider is built from config and the tool is not registered when no backend is configured. |
 | **Live verification** | `scripts/live_m8.py` — all 6 new tools exercised against a pinned gateway model: search (SENSITIVE prompt showing the estimate) → fetch (SENSITIVE prompt) → write (CRITICAL prompt) → list (ROUTINE announce) → process (ROUTINE announce) → system (SAFE auto). Each check: correct tier decision, audit line written, tool result fenced, run continues, **credit estimate shown before approval and actual credits recorded after**. |
@@ -450,12 +572,52 @@ search_base_url = "https://api.tavily.com/search"
 | **0** | **This revised plan (Tavily + the five refinements) confirmed** | ✅ Owner |
 | **1** | **Tavily implementation of the search slice.** Delete the Brave draft. Deliver: the provider-agnostic boundary (`SearchOptions`, `SearchCost`, `SearchProvider`, `SearchProviderRegistry`) and the Tavily class; the `web_search` tool (SENSITIVE) with the neutral argument set, the estimate in the approval prompt and the actual credits in the output; the `research` bundle wired to `web_search`; `search_provider`/`search_credential_name`/`search_base_url` config; the key read from the OS credential store under the name `tavily`; `SearchUsageTracker` (session + persisted monthly totals, observed vs authoritative); bounded retries (429 with `Retry-After`, one conservative 5xx retry, 432/433 hard stops, uncertain credits recorded); the billing-safety endpoint restriction; unit, permission, audit, credit, usage, retry and **basic injection** tests. | ✅ Owner |
 | **2** | `web_fetch` tool (SENSITIVE) with **SSRF protection**; `research` bundle adds `["web_fetch"]`; integration test (search → fetch chain); **basic injection tests for fetched content**; config for timeouts. | — |
-| **3** | `write_file` + `list_files` in `casper/tools/files.py`; `developer` bundle adds both; `CRITICAL` tier verified (prompt names exact path + overwrite warning); `ROUTINE` tier for list; audit log shows masked secrets; **file-operation security tests**. | — |
-| **4** | `process_list` tool (`casper/tools/process.py`); `system_info` tool (`casper/tools/system.py`); `system` bundle adds both; `ROUTINE`/`SAFE` tiers verified; cross-platform (Windows `tasklist`, Unix `ps`). | — |
+| **3** | `write_file` + `list_files` in `casper/tools/files.py`; `developer` bundle adds both; `CRITICAL` tier verified (prompt names exact path + overwrite warning); `ROUTINE` tier for list; audit log shows masked secrets; **file-operation security tests**. **✅ Implemented and approved by the owner.** | — |
+| **4** | `process_list` tool (`casper/tools/process.py`); `system_info` tool (`casper/tools/system.py`); `system` bundle adds both; `ROUTINE`/`SAFE` tiers verified; cross-platform — one psutil path, no subprocess. **✅ Implemented.** | — |
 | **5** | **Expanded adversarial test suite** (`tests/test_injection_defence.py`) — all 15+ injection vectors blocked; CI passes. | — |
 | **6** | Documentation updates: `ARCHITECTURE.md` (§3.6, §3.13, §10), `ROADMAP.md` (Phase 6 tasks 6.5, 6.7, 6.8, 6.9), `README.md` (agents/tools table, configuration examples, the pay-as-you-go warning, new commands), `CASPER.md` (§12). | — |
 | **7** | **Live verification script** `scripts/live_m8.py` — all 6 new tools exercised against the gateway; full pytest suite passes (all existing + new). | — |
 | **8** | **Final closeout report** — test summary (passed/failed/skipped/total), audit verification on disk, credit usage reported, DoD checklist, docs accuracy, no critical/high security issues. | ✅ Owner |
+
+### 11.0 The streamlined stage map (owner's amendment)
+
+The owner asked for a shorter path through the rest of the milestone, to reduce
+model usage. The eight stages above are unchanged as a record of what was
+planned; this is how the remaining work is actually done.
+
+| Remaining work | How it is done | Approval needed |
+|---|---|---|
+| **Stage 4 — System Tools** | Only the essential tools in the original scope: `process_list` and `system_info`. No volume or media control — those were never in Stage 4's scope, and adding them would widen it. **✅ Implemented.** | ✅ Owner |
+| **Stage 5 — Security testing** | Folded into Stages 3 and 4. The critical security tests live in `tests/test_tools_extended.py` and `tests/test_injection_defence.py` alongside the code they protect, rather than in a separate stage. Nothing is dropped: every critical vector in §8 and §9 still has a test, and every one is mutation-checked. | — |
+| **Stage 6 — Documentation** | Updated incrementally, in the same change as the behaviour it describes. There is no separate documentation stage. | — |
+| **Stage 7 — Live verification** | Deferred until a Tavily credential is available in the OS keychain under the name `tavily`. Nothing in the test suite touches the network or spends a credit. | — |
+| **Stage 8 — Closeout** | One consolidated report at the end. | ✅ Owner |
+
+**One consolidated independent security review** covers Stages 3 and 4 together,
+after both are implemented. The builder addresses the findings and the same
+reviewer verifies the fixes.
+
+**Test discipline:** the focused suite runs during development; the complete
+suite runs at the stage boundary and before the closeout. A full-suite run
+after every small edit is not the way to spend the budget.
+
+#### Estimated model usage for the remaining work
+
+| Work | Model runs | Why |
+|---|---|---|
+| Stage 4 implementation | 1 builder pass | Two small tools, following the file tools' pattern. |
+| Stage 4 tests | folded into the same pass | The focused suite catches them in seconds. |
+| Consolidated security review (Stages 3 + 4) | 1 reviewer pass | One review, not one per stage. |
+| Finding fixes | 1 builder pass | Only if the review finds something. |
+| Finding verification | 1 reviewer pass | The reviewer checks its own findings closed. |
+| Closeout report | 1 pass | Written by the builder from the evidence already gathered. |
+| **Total** | **≈ 4–6 model passes** | Against ≈ 10–12 for the original eight-stage plan. |
+
+This is a count of model *runs*, not tokens — the exact token cost depends on
+the model and on how much the reviewer reads. The saving comes from three
+places: one review instead of two, no separate documentation stage, and no
+full-suite run after every edit. Nothing is saved by weakening a security
+control, a permission tier, an approval gate or the audit trail.
 
 ### 11.1 The Stage 1 change list — every Brave reference to replace
 
@@ -505,7 +667,7 @@ search_base_url = "https://api.tavily.com/search"
 | **Large fetched pages** | 🟡 Handled | `MAX_OUTPUT_CHARS = 20_000` truncates; the fetch tool respects the equivalent. |
 | **Non-HTML content (PDF, binary)** | 🟡 Handled | `Content-Type` check; refuse non-text with a recoverable error. |
 | **DNS resolution for SSRF** | 🟡 Implementation detail | Use `socket.getaddrinfo` with `socket.AF_UNSPEC` for IPv4+IPv6; cache with TTL. |
-| **Windows vs Unix process listing** | 🟡 Implementation detail | `tasklist /FO CSV` on Windows; `ps -eo pid,comm,pcpu,pmem` on Unix. |
+| **Cross-platform process listing** | 🟢 Decision made | `psutil.process_iter()` for every platform. One code path, four identical columns (PID, Name, Memory (MB), CPU%), ordered by memory descending. No subprocess, no command lines. |
 
 ---
 
@@ -596,8 +758,10 @@ search_base_url = "https://api.tavily.com/search"
 19. ❌ **Local API (Q11)** — deferred.
 20. ❌ **Store encryption (Q14)** — deferred.
 
-**Remaining action:** the owner reviews the Stage 2 results and approves Stage 3.
+**Remaining action:** Stages 1, 2, 3 and 4 are implemented and tested. Stage 5
+(the expanded adversarial suite) is folded into Stages 3 and 4, and the
+consolidated closeout report follows the owner's Stage 4 approval.
 
 ---
 
-*Plan revised for Tavily with the owner's five final refinements. Stage 1 and Stage 2 implemented and tested; awaiting the owner's review of the Stage 2 results.*
+*Plan revised for Tavily with the owner's five final refinements. Stages 1, 2, 3 and 4 implemented and tested; Stage 3 approved by the owner; Stage 4 implemented. The next step is the owner's Stage 4 approval, then the consolidated closeout report.*

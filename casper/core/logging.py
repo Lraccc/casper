@@ -34,6 +34,7 @@ _SENSITIVE_KEYS = frozenset(
         "apikey",
         "authorization",
         "auth_token",
+        "content",
         "credential",
         "password",
         "secret",

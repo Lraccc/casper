@@ -298,10 +298,24 @@ class TestSystemPrompt:
             assert trait in SYSTEM_PROMPT
 
     def test_the_prompt_does_not_claim_unimplemented_capabilities(self):
-        """The prompt must not promise voice, web access or a shell."""
+        """The prompt must not promise voice or a shell — neither exists."""
         assert "no voice" in SYSTEM_PROMPT
-        assert "no web access" in SYSTEM_PROMPT
         assert "no shell" in SYSTEM_PROMPT
+
+    def test_the_prompt_does_not_deny_the_capabilities_casper_has(self):
+        """Stage 4: the stale denials are gone.
+
+        CASPER can search the web, fetch pages, write files and read the
+        machine's processes and status. A prompt that denies those is a
+        false claim to the model.
+        """
+        assert "no web access" not in SYSTEM_PROMPT
+        assert "no ability to change anything on the machine" not in SYSTEM_PROMPT
+        assert "search the web" in SYSTEM_PROMPT
+        assert "fetch pages" in SYSTEM_PROMPT
+        assert "write files" in SYSTEM_PROMPT
+        assert "list running processes" in SYSTEM_PROMPT
+        assert "system status" in SYSTEM_PROMPT
 
     def test_the_prompt_states_the_capabilities_that_do_exist(self):
         """Milestone 7 gives CASPER a tool; the prompt must say so."""

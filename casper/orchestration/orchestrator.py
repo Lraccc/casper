@@ -46,10 +46,11 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Sequence
 
 from ..agents.definition import AgentDefinition
-from ..core.logging import correlated
+from ..core.logging import correlated, redact
 from ..core.models import Message, Role, ToolCall, ToolResult
 from ..core.untrusted import UNTRUSTED_END, UNTRUSTED_NOTICE, UNTRUSTED_START, fence
 from ..permissions.gate import PermissionGate
@@ -323,8 +324,11 @@ class Orchestrator:
             self._say(f"[tool] {call.name} refused (not on {agent.name}'s allowlist)")
             return result
 
+        detail = _target_detail(
+            definition, call, self.executor.scope_for(definition)
+        )
         decision = await self.gate.check(
-            call, definition, detail=_target_detail(definition, call)
+            call, definition, detail=detail
         )
         run_history.record_decision(decision)
         if not decision.allowed:
@@ -346,7 +350,7 @@ class Orchestrator:
             self._say(f"[tool] {call.name} refused ({decision.reason})")
             return result
 
-        self._say(self.gate.announce(decision))
+        self._say(self.gate.announce(decision, detail))
         started = time.monotonic()
         result = await self.executor.execute_async(call)
         run_history.record_call(
@@ -367,7 +371,9 @@ class Orchestrator:
             self.announce(line)
 
 
-def _target_detail(definition: Any, call: ToolCall) -> str:
+def _target_detail(
+    definition: Any, call: ToolCall, scope: Path | None = None
+) -> str:
     """What the approval prompt names as the target.
 
     A tool that can name its target does: the owner is asked about the exact
@@ -376,7 +382,7 @@ def _target_detail(definition: Any, call: ToolCall) -> str:
     if definition.target_detail is None:
         return call.name
     try:
-        return definition.target_detail(call.arguments) or call.name
+        return definition.target_detail(call.arguments, scope) or call.name
     except Exception:
         # A tool that cannot describe its target still gets asked, by name.
         return call.name
@@ -409,7 +415,8 @@ def _as_transcript_content(call: ToolCall, result: ToolResult) -> str:
     else:
         outcome = result.error or "failed"
     arguments = ", ".join(
-        f"{key}={value!r}" for key, value in sorted(call.arguments.items())
+        f"{key}={value!r}"
+        for key, value in sorted(redact(dict(call.arguments)).items())
     )
     return f"{call.name}({arguments}) -> {outcome}"
 

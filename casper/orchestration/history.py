@@ -14,6 +14,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 
+from ..core.logging import redact
 from ..core.models import Decision, PermissionDecision, PermissionTier, ToolCall
 from ..providers.events import Usage
 
@@ -62,11 +63,16 @@ class RunHistory:
         error: str | None = None,
         seconds: float = 0.0,
     ) -> ToolCallRecord:
-        """Record one tool call."""
+        """Record one tool call.
+
+        The arguments are redacted on the way in: the history is plaintext
+        at rest, and a payload - the content a file is written with, say -
+        must not be copied into it.
+        """
         record = ToolCallRecord(
             call_id=call.call_id,
             tool=call.name,
-            arguments=dict(call.arguments),
+            arguments=redact(dict(call.arguments)),
             agent=call.agent,
             succeeded=succeeded,
             error=error,

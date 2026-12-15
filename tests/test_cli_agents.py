@@ -6,8 +6,13 @@ show, and what happens when a tool needs an answer from the terminal.
 
 from __future__ import annotations
 
+import json
+import tempfile
+from pathlib import Path
+
 import pytest
 
+from casper import cli
 from casper.agents.bundles import write_bundles
 from casper.agents.registry import AgentRegistry, load_agents
 from casper.cli import _agents_command, _build_agents, _build_tools, _tools_command
@@ -38,14 +43,37 @@ class TestTheAgentsCommand:
         output = _agents_command(registry)
         assert "read_file" in output
 
-    def test_an_agent_with_no_tools_says_so(self):
+    def test_every_built_in_agent_has_at_least_one_tool(self):
+        """Every built-in bundle now holds a tool, so none says "(none yet)"."""
         registry = AgentRegistry()
         from casper.agents.bundles import builtin_agents
 
         for agent in builtin_agents():
             registry.register(agent)
         output = _agents_command(registry)
+        assert "(none yet)" not in output
+        for agent in builtin_agents():
+            assert agent.tools, agent.name
+
+    def test_an_agent_with_no_tools_says_so(self):
+        """The fallback still fires for a hand-written agent with no tools.
+
+        No built-in bundle is empty any more, so the branch is covered by
+        an agent the owner wrote by hand.
+        """
+        from casper.agents.definition import AgentDefinition
+
+        registry = AgentRegistry()
+        registry.register(
+            AgentDefinition(
+                name="hand-written",
+                description="an agent with an empty allowlist",
+                tools=(),
+            )
+        )
+        output = _agents_command(registry)
         assert "(none yet)" in output
+        assert "hand-written" in output
 
     def test_an_empty_registry_says_so(self):
         assert "No agents" in _agents_command(AgentRegistry())
@@ -99,9 +127,81 @@ class TestBuildingTheRegistries:
         assert registry.get("mine") is not None
         assert registry.get("general") is None
 
+    def test_a_bundle_the_owner_changed_is_never_upgraded(self, tmp_path):
+        """The upgrade only reaches a file that is still exactly ours.
+
+        An owner who added a tool of their own has a file we did not ship,
+        so bringing it up to date would take their change away.
+        """
+        from casper.agents.bundles import _PREVIOUS_BUNDLES
+
+        directory = tmp_path / "agents"
+        directory.mkdir(parents=True)
+        edited = json.loads(json.dumps(_PREVIOUS_BUNDLES["developer.json"]))
+        edited["tools"] = ["read_file", "my_tool"]
+        path = directory / "developer.json"
+        path.write_text(json.dumps(edited, indent=2) + "\n", encoding="utf-8")
+
+        _build_agents(tmp_path)
+        assert json.loads(path.read_text(encoding="utf-8"))["tools"] == [
+            "read_file",
+            "my_tool",
+        ]
+
+    def test_an_unchanged_bundle_is_brought_up_to_date(self, tmp_path):
+        """An installation that ran before a tool arrived must gain it.
+
+        A bundle that is still exactly as CASPER last shipped it is ours,
+        not the owner's, so it is rewritten. Only a changed file is theirs.
+        """
+        from casper.agents.bundles import _PREVIOUS_BUNDLES
+
+        directory = tmp_path / "agents"
+        directory.mkdir(parents=True)
+        (directory / "developer.json").write_text(
+            json.dumps(_PREVIOUS_BUNDLES["developer.json"], indent=2) + "\n",
+            encoding="utf-8",
+        )
+        registry = _build_agents(tmp_path)
+        developer = registry.require("developer")
+        assert "write_file" in developer.tools
+        assert "list_files" in developer.tools
+
     def test_the_tools_are_registered(self):
         registry = _build_tools(SystemConfig())
-        assert registry.names() == ("read_file", "web_fetch")
+        assert registry.names() == (
+            "read_file",
+            "list_files",
+            "write_file",
+            "process_list",
+            "system_info",
+            "web_fetch",
+        )
+
+    def test_the_search_tool_sits_between_the_system_tools_and_the_fetch(self):
+        """Criterion 30: the order is stable whichever way search is set up."""
+        registry = _build_tools(SystemConfig(search_provider="tavily"))
+        assert registry.names() == (
+            "read_file",
+            "list_files",
+            "write_file",
+            "process_list",
+            "system_info",
+            "web_search",
+            "web_fetch",
+        )
+
+    def test_the_file_tools_are_scoped_to_the_project(self):
+        registry = _build_tools(SystemConfig())
+        assert registry.require("list_files").scope == "project"
+        assert registry.require("write_file").scope == "project"
+
+    def test_the_developer_agent_may_read_write_and_list(self):
+        registry = _build_agents(Path(tempfile.mkdtemp()))
+        developer = registry.require("developer")
+        assert "read_file" in developer.tools
+        assert "write_file" in developer.tools
+        assert "list_files" in developer.tools
 
     def test_the_read_file_tool_is_scoped_to_the_project(self):
         registry = _build_tools(SystemConfig())
@@ -157,6 +257,47 @@ class TestBuildingTheRegistries:
         assert tool.target_detail({"query": "python asyncio"}) == (
             "search for: python asyncio (basic, about 1 credit)"
         )
+
+
+class TestTheAuditLogOnDisk:
+    """The CLI's decisions reach a file, so a run can be reconstructed.
+
+    The audit log is only useful if it is written where the owner can find
+    it. The wiring is new in Milestone 8 Stage 3, and a dropped `data_dir`
+    or a misspelled filename would lose every decision while every other
+    test stayed green.
+    """
+
+    def test_the_audit_log_is_written_to_the_data_directory(self, tmp_path):
+        """The path the CLI builds for the audit log.
+
+        Pinned by reading the source rather than by running a session: a
+        full interactive session needs a provider and a terminal, and the
+        thing being pinned here is one line of wiring.
+        """
+        source = Path(cli.__file__).read_text(encoding="utf-8")
+        assert 'data_dir / "audit.jsonl"' in source
+        assert "AuditLog(path=" in source
+
+    async def test_a_decision_reaches_the_file(self, tmp_path):
+        """And the file the CLI names really is written by the gate."""
+        from casper.permissions.audit import AuditLog
+        from casper.permissions.gate import PermissionGate
+        from casper.core.models import ToolCall
+
+        path = tmp_path / "audit.jsonl"
+        gate = PermissionGate(audit=AuditLog(path=path))
+        await gate.check(
+            ToolCall(
+                call_id="1",
+                name="list_files",
+                arguments={"path": "."},
+                agent="developer",
+            ),
+            _build_tools(SystemConfig()).require("list_files"),
+        )
+        assert path.exists()
+        assert "list_files" in path.read_text(encoding="utf-8")
 
 
 class TestTheApprovalPrompt:

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
 from ..core.errors import ConfigError
@@ -60,7 +61,9 @@ class ToolDefinition:
     * `target_detail` — how the tool names its target for the approval
       prompt: the exact query, the exact path. A tier that must name its
       target asks the owner what is about to happen, not which tool is
-      about to happen.
+      about to happen. It is given the scope the tool will run in, so a
+      prompt can say what will really happen — a file that is already
+      there, for instance.
     """
 
     name: str
@@ -69,7 +72,7 @@ class ToolDefinition:
     tier: PermissionTier = PermissionTier.SAFE
     scope: str = ""
     handler: Callable[[dict[str, Any], Path | None], Any] | None = None
-    target_detail: Callable[[dict[str, Any]], str] | None = None
+    target_detail: Callable[[dict[str, Any], Path | None], str] | None = None
 
     def __post_init__(self) -> None:
         if not self.name.strip():

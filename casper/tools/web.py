@@ -741,7 +741,7 @@ def web_fetch_tool(
             transport=transport,
         )
 
-    def target_detail(arguments: dict[str, Any]) -> str:
+    def target_detail(arguments: dict[str, Any], scope: Any = None) -> str:
         """The exact URL, so the owner knows what is about to be fetched."""
         url = arguments.get("url")
         if not isinstance(url, str) or not url.strip():

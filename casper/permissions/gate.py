@@ -30,6 +30,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Protocol
 
+from ..core.logging import redact
 from ..core.models import Decision, PermissionDecision, PermissionTier, ToolCall
 from ..tools.definition import ToolDefinition
 
@@ -191,14 +192,20 @@ class PermissionGate:
         decision: Decision,
         reason: str,
     ) -> _Outcome:
-        """The recorded decision."""
+        """The recorded decision.
+
+        The arguments are redacted on the way in, so a decision never holds
+        a payload - the content a file is written with, say. The audit log
+        redacts again on the way out; masking twice is harmless, and the
+        in-memory decision is then safe to keep too.
+        """
         return _Outcome(
             decision=PermissionDecision(
                 tool=call.name,
                 tier=tier,
                 decision=decision,
                 reason=reason,
-                arguments=dict(call.arguments),
+                arguments=redact(dict(call.arguments)),
                 agent=call.agent,
             ),
             detail=call.name,
@@ -210,10 +217,19 @@ class PermissionGate:
             return
         self._audit.record(decision)
 
-    def announce(self, decision: PermissionDecision) -> str:
-        """The line the owner sees for an auto-approved routine call."""
+    def announce(self, decision: PermissionDecision, detail: str = "") -> str:
+        """The line the owner sees for an auto-approved routine call.
+
+        A routine call runs without asking, so the announcement is the only
+        place its target is named: `list_files` says which directory it
+        listed. The tiers that ask have already named their target in the
+        prompt, so they need no second mention.
+        """
         if decision.tier is PermissionTier.ROUTINE:
-            return f"[tool] {decision.tool} ({decision.reason})"
+            line = f"[tool] {decision.tool} ({decision.reason})"
+            if detail and detail != decision.tool:
+                line = f"{line} - {detail}"
+            return line
         return f"[tool] {decision.tool}"
 
 

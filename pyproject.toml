@@ -13,6 +13,8 @@ dependencies = [
     "keyring>=25",
     # The provider adapter talks the OpenAI-compatible chat API (ARCHITECTURE.md D9).
     "openai>=3",
+    # The system tools read the machine's memory and process usage (Milestone 8, Stage 4).
+    "psutil>=5.9",
 ]
 
 [project.optional-dependencies]

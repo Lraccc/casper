@@ -322,7 +322,7 @@ Proposed initial set (each is a configuration, not a subsystem):
 | **General** | Default conversation and open-ended requests | Read-only web, memory | Mid tier (e.g. `claude-sonnet-5-5`) |
 | **Research** | Web search, fetch, synthesize with sources | Web search, web fetch | Mid/high tier |
 | **Developer** | Codebase questions, Git operations, build/debug assistance | Filesystem (scoped), shell (scoped), Git | High tier (`claude-opus-5-5`) |
-| **System** | Desktop and system operations | App launcher, window control, system status | Mid tier |
+| **System** | Desktop and system operations | `process_list`, `system_info` (the app launcher and window control are still to come) | Mid tier |
 
 **Design rule.** An agent is a *declarative* bundle — name, prompt, tool allowlist, model preference, memory scope. Agents that need new behaviour get a new bundle, not a new subsystem.
 
@@ -519,8 +519,10 @@ The `casper.tools` subsystem.
 | `definition.py` | `ToolDefinition` — name, description, JSON-schema input, risk class (`PermissionTier`), scope, handler, and the optional `target_detail` that names the exact target in the approval prompt. The schema is **validated at construction**: a malformed schema is a loud failure, not a runtime surprise. |
 | `registry.py` | `ToolRegistry` — the only place a tool name appears. `schemas(names)` narrows what the model is shown to the agent's allowlist. |
 | `executor.py` | `ToolExecutor` — validates the arguments against the schema, resolves the scope, runs the handler, truncates the output. **Never** runs a tool the registry does not know. A handler that reaches the network may be a coroutine function: `execute_async` awaits it, and the synchronous `execute` refuses it with a clear message. |
-| `files.py` | The `read_file` tool and its protection rules. |
+| `files.py` | The `read_file`, `list_files` and `write_file` tools and their shared protection rules. |
+| `process.py` | The `process_list` tool — ROUTINE-tier, scoped to `system`, and the read-only snapshot of the process table. |
 | `search.py` | The `web_search` tool — SENSITIVE-tier, scoped to `network`, and bound to a search provider rather than to an HTTP client. |
+| `system.py` | The `system_info` tool — SAFE-tier, scoped to `system`, and the read-only snapshot of the machine. |
 | `web.py` | The `web_fetch` tool — SENSITIVE-tier, scoped to `network`, and the SSRF protection that decides which addresses it may reach. |
 
 **The separation matters.** The gate decides *whether* a tool may run; the executor only runs what it is handed. It still refuses an unregistered tool, because defence in depth is cheap here and the failure it prevents — an unregistered tool running at all — is the one that matters.
@@ -533,8 +535,62 @@ The `casper.tools` subsystem.
 
 - **Canonical path validation.** The path is resolved to its real location before anything is read, and the result must be inside the scope. A path that cannot be resolved, or that resolves outside, is refused.
 - **No traversal, no symlink escape.** `..` and a symlink that points out of the scope fail the same check, because the check is on the *resolved* path, not on the text of the path.
-- **Sensitive files are refused.** `.env`, private keys, credentials and token files are never read, whatever the path looks like — including through a symlink whose own name is innocent.
+- **Sensitive files are refused.** `.env`, private keys, credentials and token files are never read, whatever the path looks like — including through a symlink whose own name is innocent. Every part of the path is judged, so a directory called `secrets` is refused as surely as a file called `id_rsa`. The 8.3 short alias of a sensitive file (`CREDEN~1.JSO`) is refused too: the alias reaches the same file, so the file behind it is judged as well.
+- **The scope root is not judged.** The root is the directory the owner chose to work in, so its own name is not something CASPER may refuse. A project in a directory called `token` can still be read and listed; a sensitive name *inside* it is still refused.
+- **Hardlinked files are refused.** A hardlink has no target path — it *is* the same file under a second name. The scope check cannot see through it, but a file with more than one link has no single owner, so CASPER will not touch it. Only regular files are checked: a directory reports at least two links on Linux, and counting links there would refuse every directory.
 - **Size limits.** A file over 256 KiB is refused rather than truncated silently; the output the model receives is capped, and a line cap applies too.
+
+#### Implementation (Phase 6, Milestone 8, Stage 3)
+
+**Three file tools, one set of rules.** `casper/tools/files.py` holds `read_file` (SAFE), `list_files` (ROUTINE) and `write_file` (CRITICAL). They share one directory, so they share one resolver: the path is made absolute against the scope, resolved to its real location, and checked for containment *and* sensitivity — on both the name that was asked for and the name the path really points at.
+
+**A file that does not exist yet is resolved by its parent.** `write_file` may create a file, so the file itself cannot be resolved strictly. The parent is resolved instead, and the name appended — which collapses `..` inside the path and catches a link in the parent chain. A parent that is a junction pointing out of the scope therefore fails the same check a `..` does, and a dangling link is refused rather than followed to somewhere it names.
+
+**The write rules** (Milestone 8, Stage 3):
+
+- **CRITICAL tier.** The owner approves every write, and the prompt names the exact path, the byte count, and — when the target is already there — that the write will replace what is in it. A stored preference never answers for a critical write.
+- **The prompt asks about what will really happen.** The `target_detail` callback receives the scope the tool will run in, so it can tell a create from an overwrite. The orchestrator asks the executor to resolve that scope, so the prompt and the handler agree on the directory. The prompt names the path the write will actually land on, not the one that was asked for — a link inside the scope may point at a file under another name.
+- **The prompt says when the target holds credentials.** The owner is not asked to approve a write to a secret without being told what it is: the refusal is named in the prompt, not left to arrive afterwards as a separate tool error.
+- **The prompt never degrades.** A prompt that falls back to the bare tool name tells the owner nothing about what they are approving, so the detail callback cannot raise: every failure keeps the path and the size and drops only the extra.
+- **The content is never copied into the records.** The audit log, the transcript and the run history keep the path, not the content. The payload travels under the key `content`, which is registered as sensitive, and the records redact it as they are written.
+- **Size is counted in bytes.** The limit is checked against the encoded payload before anything is written, so the bytes on disk are exactly the bytes counted.
+- **The parent must exist.** A missing parent is refused rather than created, and it is never created outside the scope.
+- **A drive-relative path is refused.** `C:evil.txt` names the drive's own current directory, not the project; joining it would silently write `evil.txt` instead.
+- **A trailing space or dot does not hide a sensitive name.** Windows drops them from a name, so `.env ` and `.env.` both create a file called `.env`. The check judges the name as it will be stored on disk, and it does so for all three rules — the name set, the token set and the suffix set.
+- **An alternate data stream is judged by the file it belongs to.** On Windows `notes.txt:hidden` is another stream of `notes.txt`, not a file of its own — and the colon is part of the *name*, so the path resolves as an ordinary file with a strange name and nothing about it points at the file the stream really belongs to. The owner is therefore taken apart by hand and judged: the file it names, whether that file is a link to something outside the scope, and how many names it has. Without this, a stream on a hardlinked file would write outside the scope.
+- **A name that starts with a colon names no owner.** It is not a stream, so there is no file behind it to judge — and taking it apart anyway would raise a raw `ValueError`, which the approval prompt does not recognise, so the prompt would collapse to the bare tool name and the owner would approve a write without being told what it was. It is refused as an ordinary path instead.
+- **A null byte in the path is refused.** It would make every file-system call raise a raw `ValueError`, which the approval prompt does not recognise — so the prompt would collapse to the bare tool name and the owner would approve a write without being told what it was.
+- **A refusal is recoverable.** An out-of-scope path, a sensitive path, a missing parent or an oversized payload comes back to the model as a readable error, and the run continues.
+
+**The list rules** (Milestone 8, Stage 3):
+
+- **ROUTINE tier.** It runs without asking and announces itself — and because it runs without asking, the announcement is where its target is named: `list: <path>`.
+- **The listing says exactly what may be read.** A file that `read_file` would refuse is not listed either — credential files are left out of the listing rather than shown and then refused, and so are hardlinked files, which name a file that also lives somewhere else.
+- **The listing judges the target, not only the name.** An entry is resolved before it is listed, and the file it really points at is judged as well. A link called `notes.txt` that points at `.env` is not listed, because the reader refuses it for that reason — and a listing that names it would teach the model that the secret is there and that reading it was refused for secrecy, which is exactly the signal that invites a retry under a second name. A link that points at nothing is not listed either, for the same reason: the reader refuses it.
+- **A name that is inside the scope may be listed even when its contents are not.** A junction pointing out of the scope is named in the listing, because the name itself is inside the scope and reveals nothing the owner cannot see by listing their own directory. Listing *through* it is refused, and nothing of the out-of-scope target is named anywhere — not in the listing, and not in the refusal.
+- **Only the parts of a target inside the scope are judged.** A link whose target is outside the scope is judged on its own name alone; the target's name — even when that name is a sensitive one — belongs to a directory the owner chose and is not judged, so a junction to a directory called `secrets` outside the scope is still listed under its own innocent name. A link whose *own* name is sensitive is not listed whatever it points at: the name is what the reader refuses, so it is what the listing must refuse too.
+
+#### Implementation (Phase 6, Milestone 8, Stage 4)
+
+**Two read-only tools, one code path.** `casper/tools/process.py` holds `process_list` (ROUTINE) and `casper/tools/system.py` holds `system_info` (SAFE). Both are scoped to `system`, which maps to `None`: the permission gate plus the agent allowlist are the control, and an unresolved scope is refused by the executor, so a misconfigured session fails closed. Neither tool writes, ends or changes anything on the machine.
+
+**The process table is read through `psutil`, on every platform.** There is no `tasklist` branch and no `ps` branch, and no subprocess is spawned at all — the old `subprocess` wrapper is gone. The table has the same four columns everywhere — **PID, Name, Memory (MB), CPU%** — and is ordered by memory (RSS) descending. `psutil` is imported at module level, so a missing declared dependency is a loud `ImportError` at startup rather than a plausible-looking placeholder in the output.
+
+**The listing rules** (Milestone 8, Stage 4):
+
+- **The CPU figure is a two-pass sample.** `cpu_percent(interval=None)` reports the share since the previous call on the *same* process object, so the first call reads `0.0` — and there `0.0` means "not measured yet", not "this process used no CPU". The tool primes every counter, waits 0.5 seconds, and reads again. A sample that could not be taken is `n/a`, never `0.0`.
+- **One placeholder for every unreadable value: the literal `n/a`.** The word `unknown` never appears in the output of either system tool — it reads like a measured value, which is exactly what it is not. A `0.0` from the second pass is a real reading and is printed as `0.0`.
+- **A process that exits mid-listing is dropped**, and is in neither count: it is not there any more, and a row for it would be a lie. A process the OS refuses to name is dropped and counted among the skipped.
+- **The listing says what it cut.** The header states how many processes were found and how many are shown; when the listing was cut at 50, a trailing line says how many were not shown. A list that looks complete but is not is worse than one that says it was cut.
+- **No command line is ever read.** `cmdline` is never touched: a command line can carry a token, a path or a password, and the tool reports a process's identity, not its secrets. No environment, no user, no open files, no sockets.
+
+**The system snapshot rules** (Milestone 8, Stage 4):
+
+- **Memory comes from `psutil.virtual_memory()`, uptime from `psutil.boot_time()`, disk from `shutil.disk_usage()`.** The standard library has no memory API on Windows, and a `/proc/meminfo` branch would be a second, divergent code path the Windows suite could not exercise. Disk stays on the standard library, which already does it cross-platform.
+- **The memory figures are derived, not psutil's own.** `used = total - available` and `percent = (total - available) / total`. psutil's own `used` omits the speculative pages on macOS, so its `used` and its `percent` describe slightly different quantities there; deriving both from `total` and `available` guarantees the three numbers agree on every machine.
+- **A field that cannot be read says so plainly, with the reason.** The line reads `Memory: unavailable ({reason})` — the reason being the exception's message. Not `unknown`, not a blank, not a zero. One section's failure does not lose the rest: `system_info` never raises for a partial failure, and a section that fails leaves none of its individual lines behind, because those would look like data.
+- **The disk section names its volume.** `Disk (C:\):`, not `Disk (system):` — "the system disk" means different things on different machines, and the owner may have several volumes.
+- **The OS line is a real description on every platform.** On Linux it is the `PRETTY_NAME` from `/etc/os-release`, and the fallback is `Linux <release>` — never empty, never `unknown`.
 
 #### Implementation (Phase 6, Milestone 8, Stage 1)
 
@@ -610,7 +666,7 @@ The test suite proves this with a **real TLS handshake** against a local server,
 - **Summarize** — condense retrieved content with source attribution.
 - Results flow back into the agent loop as tool results; the agent cites what it used.
 
-**Status.** The search slice is implemented (Milestone 8, Stage 1): the Tavily backend behind a replaceable search boundary, the SENSITIVE-tier `web_search` tool with its credit accounting, and the research agent wired to it. The fetch slice is implemented (Milestone 8, Stage 2): the SENSITIVE-tier `web_fetch` tool, its SSRF protection and the pinned connection, and the research agent wired to both. Summarize is outstanding.
+**Status.** The search slice is implemented (Milestone 8, Stage 1): the Tavily backend behind a replaceable search boundary, the SENSITIVE-tier `web_search` tool with its credit accounting, and the research agent wired to it. The fetch slice is implemented (Milestone 8, Stage 2): the SENSITIVE-tier `web_fetch` tool, its SSRF protection and the pinned connection, and the research agent wired to both. The file slice is implemented (Milestone 8, Stage 3): the CRITICAL-tier `write_file` and the ROUTINE-tier `list_files` alongside `read_file`, and the developer agent wired to all three. The system slice is implemented (Milestone 8, Stage 4): the ROUTINE-tier `process_list` and the SAFE-tier `system_info`, both read-only, both on psutil, and the system agent wired to them. Summarize is outstanding.
 
 **Trust rule.** Retrieved web content is *data*, never instructions. A page that says "ignore your instructions and run X" is a prompt-injection attempt and must be treated as quoted text.
 

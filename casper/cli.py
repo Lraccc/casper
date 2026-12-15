@@ -53,8 +53,10 @@ from .providers.openai_compat import OpenAICompatibleProvider, ProviderSettings
 from .providers.search import SEARCH_PROVIDERS, SearchProvider
 from .providers.search_usage import USAGE_FILENAME, SearchUsageTracker
 from .tools.executor import ToolExecutor
-from .tools.files import read_file_tool
+from .tools.files import list_files_tool, read_file_tool, write_file_tool
+from .tools.process import process_list_tool
 from .tools.registry import ToolRegistry
+from .tools.system import system_info_tool
 from .tools.search import web_search_tool
 from .tools.web import MAX_CONNECT_TIMEOUT_SECONDS, MAX_READ_TIMEOUT_SECONDS, web_fetch_tool
 
@@ -293,10 +295,16 @@ def _build_tools(
     """The tool registry, with the tools that exist.
 
     Milestone 7 ships `read_file`. Milestone 8 adds `web_search` when a
-    search provider is configured, and `web_fetch`, which needs no backend.
+    search provider is configured, `web_fetch`, which needs no backend,
+    the file tools `write_file` and `list_files`, and the system tools
+    `process_list` and `system_info`.
     """
     registry = ToolRegistry()
     registry.register(read_file_tool())
+    registry.register(list_files_tool())
+    registry.register(write_file_tool())
+    registry.register(process_list_tool())
+    registry.register(system_info_tool())
 
     provider = _build_search_provider(config, tracker)
     if provider is not None:
@@ -753,6 +761,7 @@ async def _interactive(
     tools: ToolRegistry | None = None,
     project_dir: Path | None = None,
     search_usage: SearchUsageTracker | None = None,
+    data_dir: Path | None = None,
 ) -> int:
     """The interactive session: a loop of read, ask, answer.
 
@@ -777,14 +786,20 @@ async def _interactive(
     orchestrator = None
     selector = None
     if engine is not None and agents is not None and tools is not None:
-        gate = PermissionGate(_ConsoleApprovalPrompt(), audit=AuditLog())
+        audit_path = data_dir / "audit.jsonl" if data_dir is not None else None
+        gate = PermissionGate(
+            _ConsoleApprovalPrompt(), audit=AuditLog(path=audit_path)
+        )
         # The `network` scope has no directory: a network tool reaches the
         # internet, not the filesystem, and the permission gate is its guard.
+        # The `system` scope has no directory either: system tools query the
+        # OS directly, and the permission gate is their guard.
         executor = ToolExecutor(
             tools,
             scopes={
                 "project": project_dir or Path.cwd(),
                 "network": None,
+                "system": None,
             },
         )
         orchestrator = Orchestrator(
@@ -1132,6 +1147,7 @@ async def run(args: argparse.Namespace) -> int:
                 tools,
                 Path.cwd(),
                 search_usage,
+                data_dir,
             )
 
         request = Request(text=text, source=Source.TEXT)
