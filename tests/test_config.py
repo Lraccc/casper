@@ -101,7 +101,9 @@ class TestModelConfiguration:
 class TestUserSettings:
     def test_missing_file_yields_defaults(self, tmp_path):
         settings = UserSettings.load(tmp_path / "absent.json")
-        assert settings.voice == "deep_male_warm"
+        # The default has to be a real Kokoro voice name: a name that is not
+        # in the pack makes synthesis fail.
+        assert settings.voice == "am_michael"
         assert settings.wake_sensitivity == 0.7
 
     def test_reads_json(self, tmp_path):

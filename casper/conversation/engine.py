@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import replace
 from typing import AsyncIterator
 
 from ..core.errors import ContextLimitError, ProviderError
@@ -65,6 +66,7 @@ class ConversationEngine:
         system_prompt: str = SYSTEM_PROMPT,
         model: str | None = None,
         memory: MemoryService | None = None,
+        provider_calls=None,
     ) -> None:
         """Bind the engine to a provider.
 
@@ -76,6 +78,7 @@ class ConversationEngine:
         self._system_prompt = system_prompt
         self._model = model
         self._memory = memory
+        self._provider_calls = provider_calls
         self._history: list[Message] = []
         self._last_usage: Usage | None = None
         self._last_model: str | None = None
@@ -238,6 +241,21 @@ class ConversationEngine:
         """
         self._history.extend(messages)
 
+    def turn_messages(self, request_id: str) -> list[Message]:
+        """The messages of one request, oldest first.
+
+        The history is shared: the terminal and the HUD both talk to the
+        same engine. A slice of it — "everything after my start index" —
+        is not a turn when the two surfaces overlap, because it holds the
+        other surface's messages too. The request id is what makes a turn
+        identifiable, so the messages carry it and this reads them back.
+
+        Messages with no request id — a restored turn, say — are not
+        returned: they belong to no request, and claiming they do would
+        put them in the wrong transcript.
+        """
+        return [message for message in self._history if message.request_id == request_id]
+
     def replace_history(self, messages: list[Message]) -> None:
         """Swap the conversation's history for another one.
 
@@ -256,6 +274,7 @@ class ConversationEngine:
         *,
         model: str | None = None,
         token_limit: int | None = None,
+        request_id: str = "",
     ) -> AsyncIterator[str]:
         """Stream the answer to `text`, one text delta at a time.
 
@@ -265,6 +284,10 @@ class ConversationEngine:
 
         `token_limit` trims the request to fit a model's window. `None` means
         "not known", and nothing is trimmed.
+
+        `request_id` stamps the committed messages with the request they
+        belong to. The history is shared between the surfaces, and a turn
+        has to be identifiable afterwards — see `turn_messages`.
 
         The exchange is recorded only if the stream runs to completion. If the
         provider fails, or the caller stops iterating, the conversation is left
@@ -282,6 +305,17 @@ class ConversationEngine:
         started = time.monotonic()
         self._last_usage = None
         self._last_model = None
+        # The projection is taken here, where the exact messages that go
+        # out are known. It is recorded under the correlation ID in effect,
+        # so it lands with the request it belongs to.
+        if self._provider_calls is not None:
+            from ..core.logging import correlation_id
+
+            self._provider_calls.record(
+                correlation_id.get(),
+                model=chosen or "",
+                messages=messages,
+            )
         logger.debug(
             "conversation turn started",
             extra={
@@ -310,8 +344,10 @@ class ConversationEngine:
                 hint="try again, or check the model in config",
             )
 
-        self._history.append(user_message)
-        self._history.append(Message(role=Role.ASSISTANT, content=answer))
+        self._history.append(replace(user_message, request_id=request_id))
+        self._history.append(
+            Message(role=Role.ASSISTANT, content=answer, request_id=request_id)
+        )
         logger.debug(
             "conversation turn recorded",
             extra={

@@ -41,6 +41,10 @@ class AuditEntry:
     arguments: dict[str, Any]
     reason: str
     timestamp: datetime
+    #: The request that caused the decision, when it is known.
+    request_id: str = ""
+    #: The question this decision settles, when it is known.
+    prompt_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         """The entry as plain data, ready to be written."""
@@ -52,6 +56,8 @@ class AuditEntry:
             "arguments": self.arguments,
             "reason": self.reason,
             "timestamp": self.timestamp.isoformat(),
+            "request_id": self.request_id,
+            "prompt_id": self.prompt_id,
         }
 
     def summary(self) -> str:
@@ -84,6 +90,8 @@ class AuditLog:
             arguments=redact(dict(decision.arguments)),
             reason=decision.reason,
             timestamp=decision.timestamp,
+            request_id=decision.request_id,
+            prompt_id=decision.prompt_id,
         )
         self.entries.append(entry)
         logger.info(

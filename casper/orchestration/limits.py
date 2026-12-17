@@ -35,7 +35,12 @@ class LimitReached(Exception):
 
 @dataclass(slots=True)
 class RunLimits:
-    """The limits of one run, and what has been used so far."""
+    """The limits of one run, and what has been used so far.
+
+    One instance belongs to one run. The orchestrator creates a fresh one
+    for every run, so two overlapping runs cannot share a tool-call budget
+    or reset each other's wall clock (D27).
+    """
 
     max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
@@ -74,20 +79,6 @@ class RunLimits:
                 f"the agent used all {self.max_tool_calls} tool calls it was allowed",
             )
         self.tool_calls += 1
-
-    def reset_clock(self) -> None:
-        """Start the clock again — after a pause the owner caused, say."""
-        self.started_at = time.monotonic()
-
-    def reset(self) -> None:
-        """Start a fresh run: the clock again, and the tool-call count to zero.
-
-        The limits belong to a run, not to a session. The orchestrator calls
-        this before every run, so a second request in the same session does
-        not inherit the first one's spent budget.
-        """
-        self.tool_calls = 0
-        self.started_at = time.monotonic()
 
 
 __all__ = [

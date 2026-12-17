@@ -45,7 +45,7 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Sequence
 
@@ -72,6 +72,10 @@ class RunResult:
     history: RunHistory
     #: The tool calls and their results, in order, for the transcript.
     messages: tuple[Message, ...] = ()
+    #: The messages this run added to the conversation: the question, the
+    #: tool calls and the answer. The caller commits exactly these, so a
+    #: turn is never read back as a slice of shared history (D34).
+    turn: tuple[Message, ...] = ()
 
     @property
     def succeeded(self) -> bool:
@@ -87,7 +91,7 @@ class Orchestrator:
     * `tools` — the tools that exist.
     * `gate` — the permission gate.
     * `executor` — what runs a tool.
-    * `limits` — the limits of a run.
+    * `limits` — the defaults for a run (the actual limits are created per-run).
     * `history` — where the calls and their results are announced, so the
       owner sees a tool call as it happens.
     """
@@ -96,12 +100,17 @@ class Orchestrator:
     tools: ToolRegistry
     gate: PermissionGate
     executor: ToolExecutor
+    #: The defaults for a run; a fresh RunLimits is created inside `run`.
     limits: RunLimits = field(default_factory=RunLimits)
     #: CASPER's own prompt. It is the first system message of every run: the
     #: agent's prompt specialises the identity, it does not replace it.
     system_prompt: str = ""
     #: Called with one line per tool call, as it happens.
     announce: Callable[[str], None] | None = None
+    #: The provider calls of this session, projected for a surface to read.
+    provider_calls: Any = None
+    #: The event bus, so a surface sees the tool calls as they happen.
+    bus: Any = None
     #: The conversation so far, oldest first.
     history: list[Message] = field(default_factory=list)
     #: The memories that may be injected into an agent's context.
@@ -117,21 +126,34 @@ class Orchestrator:
     ) -> RunResult:
         """Run an agent on a request, and report what happened."""
         chosen = model or agent.model or ""
-        run_history = RunHistory(agent=agent.name, model=chosen)
+        run_history = RunHistory(
+            agent=agent.name, model=chosen, request_id=request_id
+        )
         messages = self._context(agent, request)
         transcript: list[Message] = []
         answer = ""
-        # The limits belong to the run, not to the session. Without this the
-        # second run in a session would inherit the first run's clock and
-        # tool-call count, and hit the wall-clock limit immediately.
-        self.limits.reset()
+        # The limits belong to the run, not to the session. A fresh instance
+        # prevents concurrent runs from sharing the tool-call counter or the
+        # wall clock.
+        run_limits = RunLimits(
+            max_tool_calls=self.limits.max_tool_calls,
+            timeout_seconds=self.limits.timeout_seconds,
+            max_depth=self.limits.max_depth,
+        )
 
         with correlated(request_id or run_history.agent):
             try:
                 while True:
-                    self.limits.check_time()
+                    run_limits.check_time()
                     calls: list[Any] = []
                     round_text = ""
+                    if self.provider_calls is not None:
+                        self.provider_calls.record(
+                            request_id,
+                            model=chosen,
+                            messages=messages,
+                            tools=[schema.to_wire() for schema in self._schemas(agent)],
+                        )
                     async for event in self._events(messages, chosen, agent):
                         if event.kind is EventKind.TEXT:
                             round_text += event.text
@@ -169,14 +191,16 @@ class Orchestrator:
                     )
 
                     for request_call in calls:
-                        self.limits.count_tool_call()
+                        run_limits.count_tool_call()
                         tool_call = ToolCall(
                             call_id=request_call.call_id,
                             name=request_call.name,
                             arguments=request_call.arguments,
                             agent=agent.name,
                         )
-                        result = await self._handle(agent, tool_call, run_history)
+                        result = await self._handle(
+                            agent, tool_call, run_history, request_id
+                        )
                         # The model gets the full output; the transcript gets
                         # a summary. The transcript is plaintext at rest (D23),
                         # and a second copy of a file's contents there is a
@@ -214,8 +238,10 @@ class Orchestrator:
         run_history.succeeded = bool(answer.strip())
         if not run_history.outcome:
             run_history.outcome = answer.strip()[:200]
-        self._commit(request, answer, transcript)
-        return RunResult(text=answer, history=run_history, messages=tuple(transcript))
+        turn = self._commit(request, answer, transcript, request_id)
+        return RunResult(
+            text=answer, history=run_history, messages=tuple(transcript), turn=turn
+        )
 
     def _events(
         self,
@@ -244,18 +270,32 @@ class Orchestrator:
             yield ProviderEvent(kind=EventKind.TEXT, text=delta)
 
     def _commit(
-        self, request: str, answer: str, transcript: list[Message]
-    ) -> None:
+        self, request: str, answer: str, transcript: list[Message], request_id: str = ""
+    ) -> tuple[Message, ...]:
         """Put the run into the conversation, as a completed turn.
 
         The tool messages go in before the answer, so the history reads in
         the order it happened — and the answer is committed only when there
         is one, exactly as the conversation engine commits a turn.
+
+        The messages carry the request id, so the turn can be told apart
+        from another surface's turn in the shared history.
+
+        The messages this run added are returned, so the caller can commit
+        exactly this turn rather than a slice of the shared history.
         """
-        self.history.append(Message(role=Role.USER, content=request))
-        self.history.extend(transcript)
+        turn: list[Message] = [
+            Message(role=Role.USER, content=request, request_id=request_id)
+        ]
+        turn.extend(
+            replace(message, request_id=request_id) for message in transcript
+        )
         if answer.strip():
-            self.history.append(Message(role=Role.ASSISTANT, content=answer))
+            turn.append(
+                Message(role=Role.ASSISTANT, content=answer, request_id=request_id)
+            )
+        self.history.extend(turn)
+        return tuple(turn)
 
     def _context(self, agent: AgentDefinition, request: str) -> list[Message]:
         """The messages one agent call starts from.
@@ -294,6 +334,7 @@ class Orchestrator:
         agent: AgentDefinition,
         call: ToolCall,
         run_history: RunHistory,
+        request_id: str = "",
     ) -> ToolResult:
         """One tool call, from the allowlist check to the result."""
         definition = self.tools.get(call.name)
@@ -322,13 +363,25 @@ class Orchestrator:
             )
             run_history.record_call(call, succeeded=False, error=result.error)
             self._say(f"[tool] {call.name} refused (not on {agent.name}'s allowlist)")
+            self._emit(
+                "tool.refused",
+                {
+                    "tool": call.name,
+                    "reason": f"not on {agent.name}'s allowlist",
+                    "agent": agent.name,
+                },
+                request_id,
+            )
             return result
 
         detail = _target_detail(
             definition, call, self.executor.scope_for(definition)
         )
         decision = await self.gate.check(
-            call, definition, detail=detail
+            call,
+            definition,
+            detail=detail,
+            request_id=request_id,
         )
         run_history.record_decision(decision)
         if not decision.allowed:
@@ -348,6 +401,15 @@ class Orchestrator:
             )
             run_history.record_call(call, succeeded=False, error=reason)
             self._say(f"[tool] {call.name} refused ({decision.reason})")
+            self._emit(
+                "tool.refused",
+                {
+                    "tool": call.name,
+                    "reason": decision.reason,
+                    "agent": agent.name,
+                },
+                request_id,
+            )
             return result
 
         self._say(self.gate.announce(decision, detail))
@@ -358,6 +420,18 @@ class Orchestrator:
             succeeded=result.success,
             error=result.error,
             seconds=time.monotonic() - started,
+        )
+        self._emit(
+            "tool.call",
+            {
+                "tool": call.name,
+                "tier": definition.tier.value,
+                "agent": agent.name,
+                "detail": detail,
+                "arguments": decision.arguments,
+                "succeeded": result.success,
+            },
+            request_id,
         )
         if result.success:
             self._say(f"[tool] {call.name} done")
@@ -370,6 +444,14 @@ class Orchestrator:
         if self.announce is not None:
             self.announce(line)
 
+    def _emit(
+        self, type: str, data: dict[str, Any], request_id: str = ""
+    ) -> None:
+        """Tell the surfaces what happened, if there are any."""
+        if self.bus is None:
+            return
+        self.bus.emit(type, data, request_id=request_id)
+
 
 def _target_detail(
     definition: Any, call: ToolCall, scope: Path | None = None
@@ -377,7 +459,9 @@ def _target_detail(
     """What the approval prompt names as the target.
 
     A tool that can name its target does: the owner is asked about the exact
-    query or the exact path, not about which tool is about to run.
+    query or the exact path, not about which tool is about to run. The scope
+    is passed on, so a prompt can say what will really happen — whether a
+    file is already there, for instance.
     """
     if definition.target_detail is None:
         return call.name
@@ -409,6 +493,9 @@ def _as_transcript_content(call: ToolCall, result: ToolResult) -> str:
     The transcript says what was called and how it went — not what the tool
     returned. The transcript is plaintext at rest (D23), so keeping a second
     copy of a file's contents there is a second copy of whatever it holds.
+    The arguments go through the same redaction the audit log uses, so a
+    payload — the content a file is written with, say — is masked rather
+    than copied.
     """
     if result.success:
         outcome = "ok"

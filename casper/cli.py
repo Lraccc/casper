@@ -17,22 +17,36 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 from .core.config import SystemConfig, UserSettings, default_data_dir
 from .core.credentials import default_store, OmniRouteCredentialStore
 from .core.errors import CasperError
+from .core.events import EventBus
 from .core.lifecycle import Core, Health
 from .core.logging import close_handlers, configure_logging, correlated
-from .core.models import Message, PermissionTier, Request, Response, Role, Source
+from .core.models import (
+    Message,
+    PermissionTier,
+    Request,
+    Response,
+    Role,
+    Source,
+    new_id,
+)
+
+from .core.provider_trace import ProviderCallLog
 from .agents.bundles import write_bundles
 from .agents.registry import AGENTS_DIRNAME, AgentRegistry, load_agents
 from .agents.selection import AgentSelector
 from .conversation import ConversationEngine
 from .conversations import ConversationManager, ConversationRecord
 from .conversations.sqlite_store import SQLiteConversationStore
+from .hud import HudContext, HudServer
 from .intelligence.central import CentralIntelligence
 from .intelligence.registry import (
     Availability,
@@ -47,7 +61,13 @@ from .memory.records import MemoryCategory, MemoryRecord
 from .memory.service import MemoryManager, MemoryService
 from .memory.sqlite_store import SQLiteMemoryStore
 from .orchestration.orchestrator import Orchestrator
+from .orchestration.runs import RunStore
 from .permissions.audit import AuditLog
+from .permissions.composite import (
+    CompositeApprovalPrompt,
+    HudApprovalPrompt,
+    TerminalApprovalPrompt,
+)
 from .permissions.gate import PermissionGate
 from .providers.openai_compat import OpenAICompatibleProvider, ProviderSettings
 from .providers.search import SEARCH_PROVIDERS, SearchProvider
@@ -56,8 +76,8 @@ from .tools.executor import ToolExecutor
 from .tools.files import list_files_tool, read_file_tool, write_file_tool
 from .tools.process import process_list_tool
 from .tools.registry import ToolRegistry
-from .tools.system import system_info_tool
 from .tools.search import web_search_tool
+from .tools.system import system_info_tool
 from .tools.web import MAX_CONNECT_TIMEOUT_SECONDS, MAX_READ_TIMEOUT_SECONDS, web_fetch_tool
 
 logger = logging.getLogger("casper.cli")
@@ -112,6 +132,13 @@ Conversations:
   /conversation search <query>  find conversations by what was said
   /conversation export <id>     print a conversation as plain text
 
+Voice:
+  /voice <text>     speak a request through the voice path
+  /voice status     show what the voice subsystem is doing
+  /voice listen on  keep listening for the wake word
+  /voice listen off stop listening for the wake word
+  /voice talk       open the microphone once, push-to-talk style
+
 You can also just say "remember that ..." in a conversation.
 
 Anything else is sent to CASPER as a message. Ctrl+C ends the session."""
@@ -156,7 +183,7 @@ def _build_provider(config: SystemConfig) -> OpenAICompatibleProvider | None:
     return OpenAICompatibleProvider(settings, credential_store, name=name)
 
 
-def _build_registry(config: SystemConfig) -> ModelRegistry:
+def _build_registry(config: SystemConfig, *, default_model: str = "") -> ModelRegistry:
     """The model registry, built from the configuration.
 
     Every configured model becomes an entry. The capabilities are marked
@@ -167,6 +194,9 @@ def _build_registry(config: SystemConfig) -> ModelRegistry:
     The context window is known only for the default model, because that is
     the only one the configuration can describe. The others stay `None`,
     which means "not known" — and no limit is enforced for them.
+
+    `default_model` is the owner's own choice in the settings. It is
+    registered like any other model, so the router can select it.
     """
     registry = ModelRegistry()
     provider = "omniroute" if config.provider_credential_name == "omniroute" else "openai-compatible"
@@ -174,6 +204,21 @@ def _build_registry(config: SystemConfig) -> ModelRegistry:
 
     default_categories = tuple(DEFAULT_CATEGORIES)
     assignments = dict(config.models)
+
+    if default_model and registry.get(default_model) is None:
+        registry.add(
+            ModelEntry(
+                id=default_model,
+                provider=provider,
+                display_name=default_model,
+                categories=default_categories,
+                context_size=config.model_context_size,
+                streaming=True,
+                availability=Availability.UNKNOWN,
+                confidence=CapabilityConfidence.CONFIGURED,
+                notes="the owner's default model",
+            )
+        )
 
     if config.provider_model:
         registry.add(
@@ -214,13 +259,19 @@ def _build_registry(config: SystemConfig) -> ModelRegistry:
     return registry
 
 
-def _build_router(config: SystemConfig, registry: ModelRegistry) -> ModelRouter:
+def _build_router(
+    config: SystemConfig, registry: ModelRegistry, *, default_model: str = ""
+) -> ModelRouter:
     """The router, with the configured default and the task assignments.
 
     A single model is enough: when no `[models]` table is configured, the
     default serves every category and the routing is transparent about it.
+
+    `default_model` is the owner's own choice in the settings, and it wins
+    over the configured one. Without this the setting would be validated
+    and saved and then read by nothing.
     """
-    default = config.provider_model
+    default = default_model or config.provider_model
     if not default:
         # The owner configured task models but no default; the first
         # assignment is the default, so the router always has one.
@@ -295,7 +346,7 @@ def _build_tools(
     """The tool registry, with the tools that exist.
 
     Milestone 7 ships `read_file`. Milestone 8 adds `web_search` when a
-    search provider is configured, `web_fetch`, which needs no backend,
+    search provider is configured, `web_fetch` (which needs no backend),
     the file tools `write_file` and `list_files`, and the system tools
     `process_list` and `system_info`.
     """
@@ -432,11 +483,149 @@ class _ConsoleApprovalPrompt:
         print(f"[permission] the {label} tool {tool!r} wants to run")
         print(f"[permission] target: {detail}")
         try:
-            answer = input("Allow it? Type 'yes' to allow: ").strip().lower()
+            answer = await _read_line("Allow it? Type 'yes' to allow: ")
         except (EOFError, KeyboardInterrupt):
             print()
             return False
-        return answer == "yes"
+        return answer.strip().lower() == "yes"
+
+
+async def _read_line(prompt: str) -> str:
+    """Read one line from the terminal without freezing the event loop.
+
+    `input()` blocks the whole thread, and the terminal shares its thread
+    with the HUD server and the event stream. Reading it in a worker
+    thread keeps the loop free, so the HUD can answer a request and the
+    event stream can deliver a frame while the owner is still deciding
+    what to type.
+
+    `KeyboardInterrupt` is raised in the *main* thread by the signal
+    handler, so an interrupt at the prompt still stops the session.
+    """
+    return await asyncio.to_thread(input, prompt)
+
+
+def _hud_bundle_dir() -> Path | None:
+    """Where the built HUD bundle is, if it has been built.
+
+    The bundle is looked for in three places, in order: an explicit
+    `CASPER_HUD_DIR`, the repository's `hud/dist`, and the data
+    directory's `hud`. No bundle means no HUD — the core still runs, and
+    the terminal still asks.
+    """
+    override = os.environ.get("CASPER_HUD_DIR")
+    if override:
+        return Path(override)
+    repo = Path(__file__).resolve().parent.parent.parent
+    bundled = repo / "hud" / "dist"
+    if bundled.is_dir():
+        return bundled
+    return None
+
+
+def _build_hud(
+    *,
+    bus: EventBus,
+    runs: RunStore,
+    provider_calls: ProviderCallLog,
+    conversations: ConversationManager | None,
+    memory: MemoryService | None,
+    core: Core,
+    voice: Any,
+    settings: UserSettings,
+    settings_path: Path | None,
+    approval: HudApprovalPrompt,
+    port: int,
+) -> HudServer:
+    """Build the HUD server, bound to the core's own objects."""
+    context = HudContext(
+        bus=bus,
+        audit=None,
+        runs=runs,
+        provider_calls=provider_calls,
+        conversations=conversations,
+        memory=memory,
+        intelligence=None,
+        core=core,
+        voice=voice,
+        settings=settings,
+        settings_path=settings_path,
+        approval=approval,
+        bundle_dir=_hud_bundle_dir(),
+    )
+    return HudServer(context, port=port)
+
+
+def _announce_hud(server: HudServer) -> None:
+    """Tell the owner where the HUD is, and how to authenticate to it.
+
+    The token travels in the URL's *fragment*, not its query string. A
+    fragment is never sent to the server, so it never lands in the
+    server's log; and a browser cannot put a header on a page
+    navigation, so this is the only way the printed URL can load at all.
+    The page reads the fragment, keeps the token in memory, and clears it
+    from the address bar.
+    """
+    print()
+    print(f"[hud] serving at {server.url}")
+    print(f"[hud] token: {server.token}")
+    print("[hud] open this URL — it carries the token:")
+    print(f"[hud] {server.url}#token={server.token}")
+    print()
+
+
+def _build_voice(settings: UserSettings, bus: EventBus) -> Any:
+    """Build the voice subsystem, if it is installed.
+
+    The voice subsystem is optional. Without the `[voice]` extra there is
+    nothing to build, and CASPER says so rather than failing.
+    """
+    try:
+        from .voice import VoiceSubsystem
+    except ImportError as exc:
+        logger.warning(
+            "the voice subsystem is not installed",
+            extra={"context": {"error": str(exc)}},
+        )
+        print(
+            "[voice] the voice subsystem is not installed. "
+            "Install it with: pip install -e .[voice]"
+        )
+        return None
+    return VoiceSubsystem(settings=settings, bus=bus)
+
+
+async def _voice_command(
+    voice: Any, arguments: str, *, request_id: str = ""
+) -> str:
+    """The `/voice` output: run a voice turn, or report the voice state.
+
+    A voice turn is the same request as a typed one, with `Source.VOICE`.
+    The subsystem asks Central Intelligence and speaks the answer; the text
+    comes back so the terminal shows it too.
+    """
+    if voice is None:
+        return "Voice is not available."
+    wanted = arguments.strip()
+    if not wanted:
+        return f"Voice: {voice.state} (available: {voice.available})"
+    if wanted == "status":
+        return f"Voice: {voice.state} (available: {voice.available})"
+    if wanted == "listen on":
+        await voice.set_listening_mode(True)
+        return "Voice is listening for the wake word."
+    if wanted == "listen off":
+        await voice.set_listening_mode(False)
+        return "Voice stopped listening."
+    if wanted == "talk":
+        voice.trigger_push_to_talk()
+        return "Push to talk is armed — speak now."
+
+    try:
+        answer = await voice.handle_request(wanted, request_id=request_id)
+    except Exception as exc:
+        return f"error: {exc}"
+    return answer.strip() or "(no answer)"
 
 
 def _agents_command(registry: AgentRegistry | None) -> str:
@@ -640,7 +829,7 @@ def _format_memory(record: MemoryRecord) -> str:
     return f"[{record.item_id}] ({record.category}) {record.content}"
 
 
-def _memory_command(
+async def _memory_command(
     memory: MemoryService | None,
     arguments: str,
 ) -> str | None:
@@ -648,6 +837,9 @@ def _memory_command(
 
     `None` means "not a memory command"; the caller then falls through to the
     ordinary "unknown command" message.
+
+    It is a coroutine because `/memory clear` asks for a confirmation, and
+    that read must not block the event loop the HUD shares.
     """
     if memory is None:
         return "Memory is disabled. Set \"memory_enabled\": true in settings.json."
@@ -701,8 +893,10 @@ def _memory_command(
         count = len(memory.list_all())
         if count == 0:
             return "There is nothing to clear."
-        answer = input(
-            f"Remove all {count} stored memory(ies)? Type 'yes' to confirm: "
+        answer = (
+            await _read_line(
+                f"Remove all {count} stored memory(ies)? Type 'yes' to confirm: "
+            )
         ).strip().lower()
         if answer != "yes":
             return "Cancelled. Nothing was removed."
@@ -762,6 +956,14 @@ async def _interactive(
     project_dir: Path | None = None,
     search_usage: SearchUsageTracker | None = None,
     data_dir: Path | None = None,
+    bus: EventBus | None = None,
+    runs: RunStore | None = None,
+    provider_calls: ProviderCallLog | None = None,
+    hud: HudServer | None = None,
+    approval: HudApprovalPrompt | None = None,
+    settings: UserSettings | None = None,
+    settings_path: Path | None = None,
+    voice: Any = None,
 ) -> int:
     """The interactive session: a loop of read, ask, answer.
 
@@ -777,19 +979,39 @@ async def _interactive(
     the request goes through an agent, which may call tools. Every tool
     call is announced as it happens, and a sensitive or critical call asks
     the owner first.
+
+    **The HUD.** When one is attached, a sensitive or critical question goes
+    to the HUD's panel, and the terminal asks only when the HUD is absent or
+    unreachable. Exactly one surface is ever asked — never both.
     """
     engine = (
-        ConversationEngine(provider, model=model, memory=memory)
+        ConversationEngine(
+            provider,
+            model=model,
+            memory=memory,
+            provider_calls=provider_calls,
+        )
         if provider is not None
         else None
     )
     orchestrator = None
     selector = None
+    audit = AuditLog(path=(data_dir / "audit.jsonl") if data_dir else None)
     if engine is not None and agents is not None and tools is not None:
-        audit_path = data_dir / "audit.jsonl" if data_dir is not None else None
-        gate = PermissionGate(
-            _ConsoleApprovalPrompt(), audit=AuditLog(path=audit_path)
+        # One question goes to exactly one surface. The HUD is preferred
+        # when it is attached; the terminal takes over when it is not.
+        prompt = CompositeApprovalPrompt(
+            hud=approval,
+            terminal=TerminalApprovalPrompt(_ConsoleApprovalPrompt().ask),
+            publish=(
+                None
+                if bus is None
+                else lambda type_, data, request_id: bus.emit(
+                    type_, data, request_id=request_id
+                )
+            ),
         )
+        gate = PermissionGate(prompt, audit=audit, bus=bus)
         # The `network` scope has no directory: a network tool reaches the
         # internet, not the filesystem, and the permission gate is its guard.
         # The `system` scope has no directory either: system tools query the
@@ -809,11 +1031,19 @@ async def _interactive(
             executor=executor,
             system_prompt=engine.system_prompt,
             announce=lambda line: print(line, flush=True),
+            provider_calls=provider_calls,
+            bus=bus,
         )
         selector = AgentSelector(agents)
     intelligence = (
         CentralIntelligence(
-            engine, router, orchestrator=orchestrator, selector=selector
+            engine,
+            router,
+            orchestrator=orchestrator,
+            selector=selector,
+            bus=bus,
+            runs=runs,
+            provider_calls=provider_calls,
         )
         if engine is not None and router is not None
         else None
@@ -822,6 +1052,21 @@ async def _interactive(
         # Resume the last conversation so a restart continues the thread.
         record = conversations.ensure_active()
         engine.replace_history(conversations.history(record.conversation_id))
+    # The HUD reads the same intelligence the terminal does. The reference
+    # is filled in here, because the intelligence is built above.
+    if hud is not None:
+        hud.bind(intelligence=intelligence, audit=audit)
+    # The voice subsystem asks the same intelligence. It is given the
+    # conversation it belongs to, so a spoken turn lands in the same thread
+    # as a typed one.
+    if voice is not None:
+        voice.bind(
+            intelligence=intelligence,
+            conversation_id=(
+                conversations.active_id if conversations is not None else ""
+            )
+            or "",
+        )
     _print_banner(provider, model)
     if engine is None:
         print("No provider model is configured; CASPER will echo instead.")
@@ -831,7 +1076,7 @@ async def _interactive(
         try:
             # A piped line can carry a byte-order mark; it is not whitespace,
             # and it would break both the commands and the memory policy.
-            line = input("You: ").lstrip("﻿").strip()
+            line = (await _read_line("You: ")).lstrip("﻿").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             return 0
@@ -900,11 +1145,23 @@ async def _interactive(
                 print()
                 continue
             if line == "/memory" or line.startswith("/memory "):
-                print(_memory_command(memory, line[len("/memory") :].strip()))
+                print(await _memory_command(memory, line[len("/memory") :].strip()))
                 print()
                 continue
             if line == "/conversations":
                 print(_conversations_command(conversations))
+                print()
+                continue
+            if line == "/voice" or line.startswith("/voice "):
+                arguments = line[len("/voice") :].strip()
+                request_id = new_id()
+                print(await _voice_command(voice, arguments, request_id=request_id))
+                # A spoken turn is part of the conversation, exactly like a
+                # typed one: the transcript reads back as the whole run.
+                if conversations is not None and engine is not None:
+                    conversations.record_turn(
+                        engine.turn_messages(request_id), request_id=request_id
+                    )
                 print()
                 continue
             if line == "/conversation" or line.startswith("/conversation "):
@@ -954,7 +1211,8 @@ async def _interactive(
                             [
                                 Message(role=Role.USER, content=line),
                                 Message(role=Role.ASSISTANT, content=reply),
-                            ]
+                            ],
+                            request_id=request.request_id,
                         )
                     continue
                 if memory_request is not None and memory_request.is_forget:
@@ -965,7 +1223,8 @@ async def _interactive(
                             [
                                 Message(role=Role.USER, content=line),
                                 Message(role=Role.ASSISTANT, content=reply),
-                            ]
+                            ],
+                            request_id=request.request_id,
                         )
                     continue
 
@@ -977,7 +1236,6 @@ async def _interactive(
                 print("CASPER: ", end="", flush=True)
                 started = time.monotonic()
                 characters = 0
-                history_before = len(engine.history)
                 if intelligence is not None:
                     # The router picks the model; the engine streams the answer.
                     async for text in intelligence.stream(request):
@@ -990,7 +1248,9 @@ async def _interactive(
                         else model
                     )
                 else:
-                    async for text in engine.respond(line):
+                    async for text in engine.respond(
+                        line, request_id=request.request_id
+                    ):
                         printed = True
                         characters += len(text)
                         print(text, end="", flush=True)
@@ -1001,7 +1261,10 @@ async def _interactive(
                 # agent path's turn includes the tool messages, so the
                 # transcript reads back as the whole run.
                 if conversations is not None:
-                    conversations.record_turn(engine.history[history_before:])
+                    conversations.record_turn(
+                        engine.turn_messages(request.request_id),
+                        request_id=request.request_id,
+                    )
                 logger.info(
                     "conversation turn completed",
                     extra={
@@ -1076,12 +1339,32 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("debug", "info", "warning", "error"),
         help="override the configured log level",
     )
+    parser.add_argument(
+        "--hud",
+        action="store_true",
+        help="serve the HUD on 127.0.0.1 and open it in a browser",
+    )
+    parser.add_argument(
+        "--hud-port",
+        type=int,
+        default=8765,
+        help="the port the HUD is served on (default: 8765)",
+    )
+    parser.add_argument(
+        "--voice",
+        action="store_true",
+        help="start the voice subsystem (needs the [voice] extra and voice_enabled)",
+    )
     return parser
 
 
 async def run(args: argparse.Namespace) -> int:
     config = SystemConfig.load(args.config)
     settings = UserSettings.load(args.settings)
+    # The path the settings were read from, so a change made in the HUD is
+    # written back to the same file. Without this the HUD's settings would
+    # be shown as applied and then lost at the next start.
+    settings_path = Path(args.settings) if args.settings else default_data_dir() / "settings.json"
 
     data_dir = Path(args.data_dir or config.data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -1098,9 +1381,24 @@ async def run(args: argparse.Namespace) -> int:
         extra={"context": {"data_dir": str(data_dir), "log_level": level}},
     )
 
-    core = Core()
     store: SQLiteMemoryStore | None = None
     conversation_store: SQLiteConversationStore | None = None
+    bus = EventBus()
+    core = Core(bus=bus)
+    runs = RunStore()
+    provider_calls = ProviderCallLog()
+    hud_server: HudServer | None = None
+    voice_subsystem: Any = None
+
+    # The voice subsystem is optional and off by default. Without the
+    # `[voice]` extra it simply is not there, and CASPER works exactly as
+    # it did before. It is registered before the core starts, because a
+    # subsystem cannot be registered after startup.
+    if args.voice and settings.voice_enabled:
+        voice_subsystem = _build_voice(settings, bus)
+        if voice_subsystem is not None:
+            core.register(voice_subsystem, priority=50)
+
     try:
         await core.start()
 
@@ -1123,8 +1421,14 @@ async def run(args: argparse.Namespace) -> int:
             conversation_store = SQLiteConversationStore(data_dir / "conversations.db")
             conversations = ConversationManager(conversation_store)
 
-        registry = _build_registry(config)
-        router = _build_router(config, registry) if config.provider_model else None
+        registry = _build_registry(config, default_model=settings.default_model or "")
+        router = (
+            _build_router(
+                config, registry, default_model=settings.default_model or ""
+            )
+            if config.provider_model
+            else None
+        )
 
         # The agents and the tools. The agent bundles are written out on
         # first run so the owner can see what an agent is and change it; the
@@ -1135,8 +1439,34 @@ async def run(args: argparse.Namespace) -> int:
         search_usage = SearchUsageTracker(data_dir / USAGE_FILENAME)
         tools = _build_tools(config, search_usage)
 
+        # The HUD's approval prompt. It is created whether or not the HUD
+        # is served, so the terminal keeps working either way.
+        approval = HudApprovalPrompt(
+            lambda type_, data, request_id: bus.emit(
+                type_, data, request_id=request_id
+            )
+        )
+
         text = " ".join(args.request).strip()
         if not text:
+            if args.hud:
+                hud_server = _build_hud(
+                    bus=bus,
+                    runs=runs,
+                    provider_calls=provider_calls,
+                    conversations=conversations,
+                    memory=memory,
+                    core=core,
+                    voice=voice_subsystem,
+                    settings=settings,
+                    settings_path=settings_path,
+                    approval=approval,
+                    port=args.hud_port,
+                )
+                await hud_server.start()
+                _announce_hud(hud_server)
+            if voice_subsystem is not None:
+                await voice_subsystem.start()
             return await _interactive(
                 provider,
                 config.provider_model,
@@ -1148,6 +1478,14 @@ async def run(args: argparse.Namespace) -> int:
                 Path.cwd(),
                 search_usage,
                 data_dir,
+                bus=bus,
+                runs=runs,
+                provider_calls=provider_calls,
+                hud=hud_server,
+                approval=approval,
+                settings=settings,
+                settings_path=settings_path,
+                voice=voice_subsystem,
             )
 
         request = Request(text=text, source=Source.TEXT)
@@ -1170,7 +1508,10 @@ async def run(args: argparse.Namespace) -> int:
             )
         return 0
     finally:
+        if hud_server is not None:
+            await hud_server.stop()
         await core.stop()
+        bus.close()
         if store is not None:
             store.close()
         if conversation_store is not None:

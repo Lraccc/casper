@@ -132,12 +132,19 @@ class ConversationManager:
 
     # -- writing ------------------------------------------------------------
 
-    def record_turn(self, messages: list[Message]) -> StoredMessage | None:
+    def record_turn(
+        self, messages: list[Message], *, request_id: str = ""
+    ) -> StoredMessage | None:
         """Record the messages of a completed turn.
 
         The messages are appended to the active conversation in the order
         given, and each one gets the next sequence number for that
         conversation. A turn with no messages is not recorded.
+
+        `request_id` is the correlation id of the request the turn belongs
+        to. It is stored with the messages so a surface can tell that the
+        turn it is showing is the turn the core recorded, rather than
+        keeping a second copy of it.
 
         The conversation's title is set from the first thing the owner said,
         so a conversation is readable in a list without being named by hand.
@@ -149,7 +156,9 @@ class ConversationManager:
                 continue
             stored.append(
                 self._store.add_message(
-                    StoredMessage.from_message(message, record.conversation_id)
+                    StoredMessage.from_message(
+                        message, record.conversation_id, request_id=request_id
+                    )
                 )
             )
         if not stored:

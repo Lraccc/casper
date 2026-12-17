@@ -532,8 +532,9 @@ class TestTheLimits:
     async def test_a_second_run_starts_with_a_fresh_budget(self):
         """The limits belong to a run, not to the session.
 
-        Without this the second request in a session would inherit the first
-        run's spent clock and tool-call count.
+        The instance the owner configures holds the *defaults*; each run
+        gets its own. So the first run's spent tool-call count cannot carry
+        into the second run, and one run cannot reset another's clock.
         """
         limits = RunLimits(max_tool_calls=1, timeout_seconds=0.01)
         orchestrator, _ = build(
@@ -541,7 +542,8 @@ class TestTheLimits:
             limits=limits,
         )
         await orchestrator.run(agent(), "read a.py")
-        assert limits.tool_calls == 1
+        # The configured instance is untouched: the run used its own copy.
+        assert limits.tool_calls == 0
 
         orchestrator, _ = build(
             [[text("done")]],

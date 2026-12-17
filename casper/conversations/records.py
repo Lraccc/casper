@@ -79,6 +79,10 @@ class StoredMessage:
       message. The OpenAI protocol pairs a tool result with the request that
       made it, and a restored conversation has to keep that pairing or the
       next request carries an orphaned tool message.
+    * `request_id` — the request the message belongs to. Empty for a message
+      that was not part of a request (a restored turn, say). It is the
+      correlation id every event carries, and it is what lets a surface tell
+      that the turn it kept locally is the turn the snapshot now holds.
     * `created_at` — when it was said.
     """
 
@@ -88,6 +92,7 @@ class StoredMessage:
     sequence: int = 0
     created_at: datetime = field(default_factory=utcnow)
     tool_call_id: str = ""
+    request_id: str = ""
 
     def __post_init__(self) -> None:
         if not self.conversation_id.strip():
@@ -102,6 +107,7 @@ class StoredMessage:
             content=self.content,
             timestamp=self.created_at,
             tool_call_id=self.tool_call_id,
+            request_id=self.request_id,
         )
 
     @classmethod
@@ -111,8 +117,13 @@ class StoredMessage:
         conversation_id: str,
         *,
         sequence: int = 0,
+        request_id: str = "",
     ) -> StoredMessage:
-        """The record for a core `Message`."""
+        """The record for a core `Message`.
+
+        `request_id` overrides the message's own. It is empty by default, so
+        a message that already knows its request keeps it.
+        """
         return StoredMessage(
             conversation_id=conversation_id,
             content=message.content,
@@ -120,6 +131,7 @@ class StoredMessage:
             sequence=sequence,
             created_at=message.timestamp,
             tool_call_id=message.tool_call_id,
+            request_id=request_id or message.request_id,
         )
 
 

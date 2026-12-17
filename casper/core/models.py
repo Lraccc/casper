@@ -74,6 +74,11 @@ class Message:
       call that asked for it.
     * `tool_call_id` — the call a tool message answers. Empty for every other
       role.
+    * `request_id` — the request the message belongs to. Empty for a message
+      that belongs to no request (a restored turn, say). It is the
+      correlation id every event carries, and it is what lets a surface
+      tell which of the shared history's messages are *its* turn when two
+      surfaces turn at the same time.
     """
 
     role: Role
@@ -81,6 +86,7 @@ class Message:
     timestamp: datetime = field(default_factory=utcnow)
     tool_calls: tuple["ToolCall", ...] = ()
     tool_call_id: str = ""
+    request_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,6 +180,17 @@ class PermissionDecision:
     `arguments` and `agent` are what the audit trail needs: a decision that
     does not say *what* was asked for, or *who* asked, cannot be reviewed
     afterwards.
+
+    `request_id` ties the decision to the request that caused it. The gate
+    is called from inside a run, which already holds the correlation ID, so
+    recording it here costs one field and gives a surface that shows both a
+    request trace and a permission history a way to line them up.
+
+    `prompt_id` names the *question* this decision answers. The request id
+    says which turn the decision belongs to; the prompt id says which of
+    that turn's questions it settles. A turn can ask about the same tool
+    twice, and a surface that matches the decision on the tool alone would
+    remove both questions when only one was answered.
     """
 
     tool: str
@@ -183,6 +200,8 @@ class PermissionDecision:
     timestamp: datetime = field(default_factory=utcnow)
     arguments: dict[str, Any] = field(default_factory=dict)
     agent: str = ""
+    request_id: str = ""
+    prompt_id: str = ""
 
     @property
     def allowed(self) -> bool:

@@ -9,8 +9,13 @@ hears, understands, remembers, and acts with permission.
 **Status: early.** The project is at Phase 4 of 9. The core runtime, the
 provider adapter, the conversation engine, the central intelligence with its
 model router, the persistent memory subsystem, the conversation manager with
-its persisted transcripts, and the first seven tools — file, web and system —
-exist and are tested; there is no voice and no desktop automation yet.
+its persisted transcripts, the first seven tools — file, web and system — the
+voice subsystem and the HUD exist and are tested; there is no desktop
+automation yet.
+
+**Voice and the HUD are optional.** Neither is required: `casper` runs exactly
+as it did before them, and the terminal asks for approval whether or not a
+browser is open. See [Voice](#voice) and [The HUD](#the-hud).
 
 ## Documents
 
@@ -27,9 +32,8 @@ consistent with it.
 
 [ROADMAP.md](ROADMAP.md) §2 defines the first version that is genuinely useful
 on its own: a real assistant that answers, remembers the conversation, searches
-the web with sources, and shows you what it did — with no voice and no access
-to your files. It is a vertical slice across phases 2, 4, 6 and 7 rather than
-finishing any one phase first.
+the web with sources, and shows you what it did. It is a vertical slice across
+phases 2, 4, 6 and 7 rather than finishing any one phase first.
 
 ## Getting started
 
@@ -48,6 +52,8 @@ Run it:
 casper --status                 # health report
 casper "what is my name"        # send a request
 casper                          # interactive session
+casper --hud                    # interactive session, with the dashboard
+casper --voice                  # interactive session, with the voice subsystem
 ```
 
 Run the tests:
@@ -55,6 +61,169 @@ Run the tests:
 ```bash
 pytest
 ```
+
+## Voice
+
+The voice subsystem is an *interface*, not a replacement for the core: a
+spoken request becomes an ordinary request, with `Source.VOICE`, and the
+answer comes back as text as well as sound. Voice is off by default and is
+never required.
+
+### Installing it
+
+```bash
+pip install -e .[voice]
+```
+
+The extra installs faster-whisper, kokoro-onnx, onnxruntime, openwakeword and
+sounddevice. It deliberately does **not** install PyTorch: the TTS route is
+`kokoro-onnx` on `onnxruntime`, not the PyTorch `kokoro` package
+([ARCHITECTURE.md](ARCHITECTURE.md) D31). Nothing here costs money — every
+model runs on your own machine.
+
+### The model files
+
+Speech synthesis needs two model files, which are not bundled. Put them in
+`models/voice/` in the repository, or point `CASPER_VOICE_MODEL_DIR` at
+wherever you keep them:
+
+| File | What it is | Where it comes from |
+|---|---|---|
+| `kokoro-v1.0.onnx` | the Kokoro speech model (Apache-2.0) | the `kokoro-onnx` project |
+| `voices-v1.0.bin` | the Kokoro voice pack (Apache-2.0) | the `kokoro-onnx` project |
+
+The other two models fetch themselves: faster-whisper downloads its own on
+first use, into its own cache, and openwakeword ships its pre-trained models
+with the package. A custom "hey Casper" model is a path you pass to
+`OpenWakeWordDetector`.
+
+**Without the Kokoro files, voice is text only.** The request is still made
+and the answer is still returned as text — CASPER says so in the log rather
+than failing.
+
+### Running it
+
+```bash
+casper --voice
+```
+
+The subsystem needs the setting on as well as the flag:
+
+```json
+{ "voice_enabled": true, "push_to_talk": true, "voice": "am_michael" }
+```
+
+in `%LOCALAPPDATA%\CASPER\settings.json`. **Both are required:** `--voice`
+without `voice_enabled` starts nothing at all, and CASPER says nothing about
+it — check the setting if the flag seems to have had no effect.
+`push_to_talk` is on by default, so you hold the talk key rather than saying
+a wake word; turn it off and set `wake_sensitivity` to use "hey Casper"
+instead.
+
+**The voice name is a Kokoro voice-pack name** — `am_michael`, `am_adam`,
+`bm_george`, and so on. The default in `settings.json` is `am_michael`, which
+is one of the pack's own names. A name Kokoro does not know makes the
+synthesis fail, and voice falls back to text.
+
+In the session:
+
+| Command | What it does |
+|---|---|
+| `/voice <text>` | send a request through the voice path and speak the answer |
+| `/voice status` | show the voice state and whether it is available |
+| `/voice listen on` | keep listening for the wake word |
+| `/voice listen off` | stop listening for the wake word |
+| `/voice talk` | open the microphone once, push-to-talk style |
+
+**The voice states.** The HUD shows the same five the pipeline moves through:
+`idle`, `listening`, `thinking`, `speaking` and `blocked`. `blocked` means
+something needs you — a permission prompt — and the voice says so.
+
+**Voice never approves.** There is no path from a transcript to a permission
+decision anywhere in the voice code. A prompt moves the state to `blocked`
+and speaks a notice; the gate's own timeout is the only clock, and a timeout
+is a refusal.
+
+**A voice failure never breaks the assistant.** A missing microphone, a
+missing model, a failed transcription or a failed synthesis each degrade to
+text, with a message saying what happened.
+
+## The HUD
+
+The HUD is a React dashboard the **core process serves** — one Python process
+holds the truth, and the browser is a read-mostly view over it plus an
+approval panel ([ARCHITECTURE.md](ARCHITECTURE.md) D28). Node is a
+build-time dependency only; nothing in the running system needs it.
+
+### Building it
+
+```bash
+cd hud
+npm install
+npm run build
+```
+
+The build writes `hud/dist/`, and the core serves that directory. Node is
+only needed here. The core looks for the bundle in `hud/dist/` in the
+repository, or wherever `CASPER_HUD_DIR` points; with no bundle there is no
+HUD, and the terminal still asks as it always has.
+
+### Running it
+
+```bash
+casper --hud
+```
+
+CASPER prints the URL and the per-session token:
+
+```
+[hud] serving at http://127.0.0.1:8765/
+[hud] token: <the token>
+[hud] open this URL — it carries the token:
+[hud] http://127.0.0.1:8765/#token=<the token>
+```
+
+`--hud-port` moves it. The server binds to `127.0.0.1` only, requires the
+token on every request, and sends no CORS headers — it is reachable from
+this machine and nowhere else.
+
+The token travels in the URL's **fragment**, not its query string. A fragment
+is never sent to the server, so it never lands in the server's log; and a
+browser cannot put a header on a page navigation, so this is the only way the
+printed URL can load at all. The page reads the fragment, keeps the token in
+memory, and clears it from the address bar.
+
+The HUD shows what CASPER is doing: the conversation, the recent agent runs,
+the tool calls, the audit decisions, the memory, the provider calls, the
+settings, the voice state, and the pending approval prompts.
+
+**The provider trace.** In the agent monitor, "show the provider trace"
+opens what was actually sent to the model for that run: the messages, the
+tool calls the model asked for, and the tool schemas it was offered. The
+core redacts it before it is sent — registered secret values and
+credential-bearing keys are masked — so what you see is what left the
+machine, minus the secrets. The core keeps every call of a request, so a
+turn that asked for a tool shows both rounds: the one that asked for the
+tool and the one that carried its result.
+
+### The approval panel
+
+The panel is a **surface**, not a second permission system. The decision is
+still made by the gate, and the panel can only answer the question the gate
+asked:
+
+* the question goes to **one** surface: the panel when a browser is attached
+  and healthy, and the terminal otherwise. It is never asked in both places
+  at once, because two prompts for one decision are two chances to answer the
+  same question;
+* if no browser is open, the terminal asks as it always has;
+* if the browser disconnects while a question is waiting, that question is
+  **denied** — a dropped connection is never an approval;
+* a timeout is a denial, never a yes;
+* voice never answers it.
+
+The panel never runs a tool, never reaches into the orchestrator and never
+holds state of its own: it reads the core's state when it asks for it.
 
 ## Layout
 
@@ -70,10 +239,13 @@ casper/
     config.py       two-tier configuration (TOML system config, JSON settings)
     credentials.py  OS credential store — never a file or a log
     errors.py       the error taxonomy
+    events.py       the event bus: nine event names, keyed by request_id
     lifecycle.py    core application and subsystem registry
     logging.py      structured logs, correlation IDs, secret redaction
     models.py       core domain types
+    provider_trace.py  the provider call log the HUD reads
     tokens.py       an approximate token count, documented as one
+    untrusted.py    the fence around everything a tool returns
   conversation/
     engine.py       conversation state: context assembly, streaming, history
     prompt.py       CASPER's identity, as the model sees it
@@ -83,6 +255,8 @@ casper/
     records.py      the conversation record and its messages
     sqlite_store.py the durable store — one SQLite file, apart from memory
     store.py        the store contract, so the storage is replaceable
+  hud/
+    server.py       the loopback HTTP API, the event stream and the static bundle
   intelligence/
     central.py      the entry point for a request: classify, route, answer
     classifier.py   task classification — keyword scoring, no model call
@@ -100,8 +274,10 @@ casper/
     history.py      the record of one agent run
     limits.py       8 tool calls, 120s wall clock, nesting depth 1
     orchestrator.py the agent loop
+    runs.py         the run store the HUD reads, indexed by request_id
   permissions/
     audit.py        every permission decision, forever
+    composite.py    the approval seam: the HUD when it is there, the terminal otherwise
     gate.py         the four-tier permission gate
   providers/
     base.py         the provider contract
@@ -118,6 +294,15 @@ casper/
     search.py       the `web_search` tool
     system.py       the `system_info` tool — a read-only snapshot of the machine
     web.py          the `web_fetch` tool and its SSRF protection
+  voice/
+    audio_io.py     the microphone and the speaker, behind two protocols
+    pipeline.py     the voice turn: listen → transcribe → answer → speak
+    stt.py          speech to text, behind a protocol
+    subsystem.py    the voice interface the core and the HUD see
+    text_cleaner.py  spoken-text rendering: no markdown, no tables, no bullets
+    tts.py          text to speech, behind a protocol
+    wake.py         wake-word detection and the pre-roll buffer
+hud/               the React dashboard (build-time only)
 tests/              one module per core area
 scripts/
   live_m7.py        the live check: a real model, a real tool call
@@ -234,16 +419,19 @@ The second question keeps the context of the first. The session commands:
 | `/memory clear` | remove every memory (asks first) |
 | `/agents` | show the agents and the tools each one may call |
 | `/tools` | show the tools CASPER knows |
+| `/voice <text>` | send a request through the voice path and speak the answer |
+| `/voice status` | show the voice state and whether it is available |
 | `/exit` | leave CASPER (Ctrl+C does the same) |
 
 A failed request is reported and the session continues — the conversation is
 never left half-written.
 
-**What the session is not.** CASPER has no voice, no shell and no desktop
-control — and its system prompt tells the model so, rather than letting it
-imply otherwise. It can read, list and write files inside the project
-directory, search the web and fetch pages, and read the machine's status; it
-cannot launch applications or control the desktop.
+**What the session is not.** CASPER has no shell and no desktop control — and
+its system prompt tells the model so, rather than letting it imply otherwise.
+It can read, list and write files inside the project directory, search the web
+and fetch pages, and read the machine's status; it cannot launch applications
+or control the desktop. Voice is an optional interface on top of this, not a
+different assistant.
 
 ## Agents and tools
 

@@ -23,10 +23,11 @@ how the owner can tell which model produced an answer (the known risk in
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import AsyncIterator
+from typing import Any, AsyncIterator
 
 from ..conversation.engine import CONTEXT_HEADROOM, ConversationEngine
 from ..core.errors import ConfigError
@@ -95,6 +96,9 @@ class CentralIntelligence:
         classifier=classify,
         orchestrator=None,
         selector=None,
+        bus=None,
+        runs=None,
+        provider_calls=None,
     ) -> None:
         """Bind the intelligence to a conversation engine and a router.
 
@@ -106,15 +110,26 @@ class CentralIntelligence:
         they are not, the request is answered conversationally, exactly as
         before. The agent path is additive: the conversation engine, the
         router and the memory service are unchanged.
+
+        `bus`, `runs` and `provider_calls` are the read-only projections a
+        surface needs. They are all optional: without them the core works
+        exactly as it did, and a surface simply sees nothing.
         """
         self._engine = engine
         self._router = router
         self._classify = classifier
         self._orchestrator = orchestrator
         self._selector = selector
+        self._bus = bus
+        self._runs = runs
+        self._provider_calls = provider_calls
         self._override: str | None = None
         self._last_info: ExecutionInfo | None = None
         self._last_selection: Selection | None = None
+        # One agent run at a time. The orchestrator keeps the conversation
+        # and the run limits as its own state, so two overlapping agent runs
+        # would read each other's messages and share one run budget.
+        self._agent_lock = asyncio.Lock()
 
     @property
     def engine(self) -> ConversationEngine:
@@ -275,9 +290,21 @@ class CentralIntelligence:
                     }
                 },
             )
+            self._emit(
+                "request.started",
+                {
+                    "source": str(request.source),
+                    "conversation_id": request.conversation_id,
+                },
+                request.request_id,
+            )
             async for delta in self._engine.respond(
-                request.text, model=selection.model, token_limit=limit
+                request.text,
+                model=selection.model,
+                token_limit=limit,
+                request_id=request.request_id,
             ):
+                self._emit("text.delta", {"delta": delta}, request.request_id)
                 yield delta
 
         usage = self._engine.last_usage
@@ -296,6 +323,18 @@ class CentralIntelligence:
             total_tokens=usage.total_tokens if usage else None,
         )
         self._last_selection = selection
+        self._emit(
+            "request.finished",
+            {
+                "model": selection.model,
+                "routing_reason": selection.reason,
+                "total_tokens": self._last_info.total_tokens,
+                "seconds": self._last_info.seconds,
+                "answered_by": self._last_info.answered_by,
+                "agent": "",
+            },
+            request.request_id,
+        )
 
     def _token_limit(self, selection: Selection) -> int | None:
         """The token budget for a selection, when the window is known.
@@ -342,26 +381,48 @@ class CentralIntelligence:
         agent = agent_selection.agent
         selection = self.select(request.text, agent=agent.name)
         started = time.monotonic()
-        self._orchestrator.set_history(self._engine.history)
-        with correlated(request.request_id):
-            logger.info(
-                "request routed to an agent",
-                extra={
-                    "context": {
-                        "request_id": request.request_id,
-                        "agent": agent.name,
-                        "agent_reason": agent_selection.reason,
-                        "model": selection.model,
-                    }
-                },
-            )
-            result = await self._orchestrator.run(
-                agent,
-                request.text,
-                model=selection.model,
-                request_id=request.request_id,
-            )
-            self._engine.commit(self._orchestrator.history)
+        # One agent run at a time. The orchestrator's history and its
+        # limits are per-run state, so two overlapping runs would read each
+        # other's messages and share one run budget (D34, D27).
+        async with self._agent_lock:
+            self._orchestrator.set_history(self._engine.history)
+            with correlated(request.request_id):
+                logger.info(
+                    "request routed to an agent",
+                    extra={
+                        "context": {
+                            "request_id": request.request_id,
+                            "agent": agent.name,
+                            "agent_reason": agent_selection.reason,
+                            "model": selection.model,
+                        }
+                    },
+                )
+                self._emit(
+                    "request.started",
+                    {
+                        "source": str(request.source),
+                        "conversation_id": request.conversation_id,
+                    },
+                    request.request_id,
+                )
+                result = await self._orchestrator.run(
+                    agent,
+                    request.text,
+                    model=selection.model,
+                    request_id=request.request_id,
+                )
+                # Exactly this run's messages are committed — the ones the
+                # orchestrator produced for this request. Reading them back
+                # as a slice of the shared history would pick up another
+                # surface's turn (D34).
+                self._engine.commit(list(result.turn))
+
+        # The run is kept: the tool calls and the permission decisions are
+        # the agent monitor's entire content, and the intelligence layer
+        # keeps only the token counts.
+        if self._runs is not None:
+            self._runs.record(result.history)
 
         usage = result.history.usage
         self._last_info = ExecutionInfo(
@@ -381,7 +442,31 @@ class CentralIntelligence:
         )
         self._last_selection = selection
         if result.text:
+            # The answer comes before the request is finished. The HUD
+            # removes the streaming answer when it sees `request.finished`,
+            # so an answer that arrived after it would vanish.
+            self._emit("text.delta", {"delta": result.text}, request.request_id)
             yield result.text
+        self._emit(
+            "request.finished",
+            {
+                "model": selection.model,
+                "routing_reason": selection.reason,
+                "total_tokens": self._last_info.total_tokens,
+                "seconds": self._last_info.seconds,
+                "answered_by": self._last_info.answered_by,
+                "agent": agent.name,
+            },
+            request.request_id,
+        )
+
+    def _emit(
+        self, type: str, data: dict[str, Any], request_id: str = ""
+    ) -> None:
+        """Tell the surfaces what happened, if there are any."""
+        if self._bus is None:
+            return
+        self._bus.emit(type, data, request_id=request_id)
 
 
 __all__ = ["CentralIntelligence", "ExecutionInfo", "IntelligenceResponse"]

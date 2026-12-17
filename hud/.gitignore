@@ -1,0 +1,4 @@
+# The built bundle and the installed packages are build artefacts, not
+# source. The core serves `hud/dist`; it never needs `node_modules`.
+node_modules/
+dist/

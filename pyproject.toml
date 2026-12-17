@@ -21,6 +21,17 @@ dependencies = [
 dev = [
     "pytest>=8",
 ]
+# The voice stack. The TTS route is ONNX (`kokoro-onnx`), not the PyTorch
+# `kokoro` package, so `torch` never enters the install. `misaki` is not
+# needed either: `kokoro-onnx` does its own phonemisation through
+# `phonemizer` and the bundled espeak-ng.
+voice = [
+    "faster-whisper>=1.0.0",
+    "kokoro-onnx>=0.6.1",
+    "openwakeword>=0.6.0",
+    "onnxruntime>=1.20.1",
+    "sounddevice>=0.5.0",
+]
 
 [project.scripts]
 casper = "casper.cli:main"

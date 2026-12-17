@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS messages (
     content         TEXT NOT NULL,
     created_at      TEXT NOT NULL,
     tool_call_id    TEXT NOT NULL DEFAULT '',
+    request_id      TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (conversation_id, sequence),
     FOREIGN KEY (conversation_id) REFERENCES conversations (conversation_id)
                 ON DELETE CASCADE
@@ -127,7 +128,7 @@ class SQLiteConversationStore:
         `CREATE TABLE IF NOT EXISTS` does not touch a table that already
         exists, so a store written before a column was added would fail on
         every insert. Adding the column is the whole migration: there is one
-        table and one new column.
+        table and the new columns.
         """
         columns = {
             row["name"]
@@ -136,6 +137,10 @@ class SQLiteConversationStore:
         if "tool_call_id" not in columns:
             connection.execute(
                 "ALTER TABLE messages ADD COLUMN tool_call_id TEXT NOT NULL DEFAULT ''"
+            )
+        if "request_id" not in columns:
+            connection.execute(
+                "ALTER TABLE messages ADD COLUMN request_id TEXT NOT NULL DEFAULT ''"
             )
 
     def _quarantine(self, exc: Exception) -> None:
@@ -299,12 +304,13 @@ class SQLiteConversationStore:
                     sequence=sequence,
                     created_at=message.created_at,
                     tool_call_id=message.tool_call_id,
+                    request_id=message.request_id,
                 )
                 self._connection.execute(
                     "INSERT INTO messages ("
                     "conversation_id, sequence, role, content, created_at,"
-                    " tool_call_id"
-                    ") VALUES (?, ?, ?, ?, ?, ?)",
+                    " tool_call_id, request_id"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (
                         stored.conversation_id,
                         stored.sequence,
@@ -312,6 +318,7 @@ class SQLiteConversationStore:
                         stored.content,
                         _to_timestamp(stored.created_at),
                         stored.tool_call_id,
+                        stored.request_id,
                     ),
                 )
         except sqlite3.Error as exc:
@@ -373,6 +380,7 @@ class SQLiteConversationStore:
             content=row["content"],
             created_at=_from_timestamp(row["created_at"]),
             tool_call_id=row["tool_call_id"] if "tool_call_id" in row.keys() else "",
+            request_id=row["request_id"] if "request_id" in row.keys() else "",
         )
 
 

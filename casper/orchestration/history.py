@@ -54,6 +54,10 @@ class RunHistory:
     limit: str = ""
     started_at: float = field(default_factory=time.monotonic)
     seconds: float = 0.0
+    #: The correlation ID of the request this run answered. It is the key a
+    #: surface indexes runs by, and it ties a run to the permission
+    #: decisions and the provider calls that belong to it.
+    request_id: str = ""
 
     def record_call(
         self,
@@ -66,7 +70,7 @@ class RunHistory:
         """Record one tool call.
 
         The arguments are redacted on the way in: the history is plaintext
-        at rest, and a payload - the content a file is written with, say -
+        at rest, and a payload — the content a file is written with, say —
         must not be copied into it.
         """
         record = ToolCallRecord(

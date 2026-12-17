@@ -16,6 +16,13 @@ casper.log*
 settings.json
 config.toml
 
+# Isolated crew worktrees.
+.worktrees/
+
+# Temporary files from a live check.
+*.tmp
+.tmp_*
+
 # Python
 __pycache__/
 *.py[cod]

@@ -143,10 +143,14 @@ class TestTheReadme:
         assert "no web access" not in README
 
     def test_the_session_is_not_paragraph_stays_honest(self):
-        """The limits that are still true are still stated."""
-        assert "no voice" in README
+        """The limits that are still true are still stated.
+
+        Voice is no longer one of them: the voice subsystem and the HUD
+        are implemented (D28–D31), so the claim would be false.
+        """
         assert "no shell" in README
         assert "no desktop" in README
+        assert "Voice is an optional interface" in README
 
     def test_a_section_explains_what_the_system_tools_report(self):
         assert "What the system tools report" in README

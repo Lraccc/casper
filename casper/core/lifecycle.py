@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from .errors import LifecycleError
 
@@ -61,12 +61,17 @@ class Core:
     """The CASPER core application.
 
     Build it, register subsystems, then `start()` it.
+
+    `bus` is the event bus the core publishes health changes on. It is
+    optional: without one the core works exactly as before, and a surface
+    sees no health events.
     """
 
     name: str = "CASPER"
     registrations: list[Registration] = field(default_factory=list)
     _started: bool = False
     _stopping: bool = False
+    bus: Any = None
 
     def register(self, subsystem: Subsystem, priority: int = 100) -> None:
         """Register a subsystem.
@@ -80,6 +85,17 @@ class Core:
                 hint="register everything before calling start()",
             )
         self.registrations.append(Registration(subsystem=subsystem, priority=priority))
+
+    def _publish_health(self, name: str, health: Health) -> None:
+        """Tell the surfaces that a subsystem's health changed.
+
+        The core owns this event (D32): it is the only place a subsystem's
+        health actually changes, so it is the only place the event can be
+        published honestly.
+        """
+        if self.bus is None:
+            return
+        self.bus.emit("subsystem.health", {"name": name, "health": health.value})
 
     def health_report(self) -> dict[str, str]:
         """The current health of the core and every registered subsystem."""
@@ -102,6 +118,7 @@ class Core:
                 await reg.subsystem.start()
             except Exception as exc:
                 reg.health = Health.DOWN
+                self._publish_health(reg.name, Health.DOWN)
                 logger.error(
                     "subsystem failed to start",
                     extra={"context": {"subsystem": reg.name, "error": str(exc)}},
@@ -112,6 +129,7 @@ class Core:
                     hint="check the logs for the full traceback",
                 ) from exc
             reg.health = Health.UP
+            self._publish_health(reg.name, Health.UP)
             logger.info(
                 "subsystem started", extra={"context": {"subsystem": reg.name}}
             )
@@ -139,11 +157,13 @@ class Core:
             try:
                 await reg.subsystem.stop()
                 reg.health = Health.STOPPED
+                self._publish_health(reg.name, Health.STOPPED)
                 logger.info(
                     "subsystem stopped", extra={"context": {"subsystem": reg.name}}
                 )
             except Exception as exc:
                 reg.health = Health.DOWN
+                self._publish_health(reg.name, Health.DOWN)
                 logger.error(
                     "subsystem failed to stop",
                     extra={"context": {"subsystem": reg.name, "error": str(exc)}},

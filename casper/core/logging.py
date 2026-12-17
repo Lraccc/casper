@@ -28,6 +28,10 @@ correlation_id: contextvars.ContextVar[str] = contextvars.ContextVar(
 _SECRETS: set[str] = set()
 
 #: Values whose content is masked regardless of what they are.
+#:
+#: `content` is here because it is the name a tool's payload travels under:
+#: the content a file is written with is the file itself, and the records
+#: are plaintext at rest.
 _SENSITIVE_KEYS = frozenset(
     {
         "api_key",
@@ -60,13 +64,23 @@ def clear_secrets() -> None:
     _SECRETS.clear()
 
 
+def mask_secrets(value: str) -> str:
+    """Mask every registered secret's value in a string.
+
+    The value-based half of `redact`, on its own. A surface that wants to
+    show a message body — the provider-call projection — needs this without
+    the key-based half, which masks the whole of any `content` field.
+    """
+    for secret in _SECRETS:
+        if secret in value:
+            value = value.replace(secret, MASK)
+    return value
+
+
 def redact(value: Any) -> Any:
     """Mask secrets and sensitive keys anywhere in a payload."""
     if isinstance(value, str):
-        for secret in _SECRETS:
-            if secret in value:
-                value = value.replace(secret, MASK)
-        return value
+        return mask_secrets(value)
     if isinstance(value, dict):
         redacted = {}
         for key, item in value.items():
@@ -163,6 +177,7 @@ __all__ = [
     "configure_logging",
     "correlated",
     "correlation_id",
+    "mask_secrets",
     "redact",
     "register_secret",
 ]

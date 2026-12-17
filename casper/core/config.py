@@ -232,14 +232,31 @@ _SYSTEM_VALIDATORS: dict[str, Validator] = {
 
 @dataclass(frozen=True, slots=True)
 class UserSettings:
-    """Owner-facing settings. Reloadable without a restart."""
+    """Owner-facing settings.
 
-    voice: str = "deep_male_warm"
+    The settings can be changed and saved while CASPER is running, and
+    the ones that only tune behaviour take effect at once. The ones that
+    decide *whether* a subsystem exists — the voice subsystem, the memory
+    service, the conversation store — are read when CASPER starts, so a
+    change to them takes hold at the next start.
+    """
+
+    #: The Kokoro voice pack to speak with. The names are Kokoro's own
+    #: (`am_michael`, `bm_george`, ...), and the default is one of them:
+    #: a name that is not in the pack makes synthesis fail.
+    voice: str = "am_michael"
     voice_speed: float = 1.0
     wake_sensitivity: float = 0.7
     default_model: str | None = None
     memory_enabled: bool = True
     conversation_logging: bool = True
+    #: Whether the voice subsystem runs at all. Off by default: voice is an
+    #: optional interface, and CASPER must work exactly as it did before it.
+    voice_enabled: bool = False
+    #: Whether a key must be held down to talk, rather than a wake word.
+    push_to_talk: bool = True
+    #: Whether speaking interrupts CASPER's own speech.
+    barge_in_enabled: bool = False
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> UserSettings:
@@ -269,19 +286,37 @@ class UserSettings:
             raise ConfigError(f"{path} must contain a JSON object")
         return cls.from_dict(raw)
 
+    def replace(self, changes: dict[str, Any]) -> UserSettings:
+        """A copy with some fields changed.
+
+        The unknown-key check and the validation live in one place — the
+        same validators `from_dict` uses — so a partial update from the
+        HUD is held to exactly the same rules as a whole file read.
+        """
+        unknown = set(changes) - set(_SETTINGS_VALIDATORS)
+        if unknown:
+            raise ConfigError(f"unknown setting(s): {', '.join(sorted(unknown))}")
+        values = {key: getattr(self, key) for key in _SETTINGS_VALIDATORS}
+        for key, value in changes.items():
+            values[key] = _SETTINGS_VALIDATORS[key](value, key)
+        return UserSettings(**values)
+
+    def to_dict(self) -> dict[str, Any]:
+        """The settings as plain data."""
+        return {key: getattr(self, key) for key in _SETTINGS_VALIDATORS}
+
     def save(self, path: Path | None = None) -> Path:
-        """Write the settings back to disk."""
+        """Write the settings back to disk.
+
+        The payload is built from the dataclass's own fields rather than
+        written out by hand. A hand-written list silently drops any field
+        added later — and `from_dict()` rejects unknown keys, so a setting
+        that was never written could never be read back either.
+        """
         if path is None:
             path = default_data_dir() / "settings.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "voice": self.voice,
-            "voice_speed": self.voice_speed,
-            "wake_sensitivity": self.wake_sensitivity,
-            "default_model": self.default_model,
-            "memory_enabled": self.memory_enabled,
-            "conversation_logging": self.conversation_logging,
-        }
+        payload = {key: getattr(self, key) for key in _SETTINGS_VALIDATORS}
         path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         return path
 
@@ -293,6 +328,9 @@ _SETTINGS_VALIDATORS: dict[str, Validator] = {
     "default_model": _as_optional_str,
     "memory_enabled": _as_bool,
     "conversation_logging": _as_bool,
+    "voice_enabled": _as_bool,
+    "push_to_talk": _as_bool,
+    "barge_in_enabled": _as_bool,
 }
 
 

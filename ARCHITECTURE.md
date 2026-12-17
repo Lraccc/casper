@@ -47,6 +47,14 @@ The core stack is decided — see §0.1 (D1–D18, D7a). §10 presents the candi
 | **D25 — Where agent definitions live** | Declarative JSON files in `<data_dir>/agents/`. A new agent is a new file. | ROADMAP Phase 3's Definition of Done requires that an agent be added without code changes. A file is also the only form the owner can safely edit by hand, and it means the built-in bundles and a hand-written one are the same kind of thing. Nothing in the orchestrator or the core knows any particular agent's name. | 2026-12-12 |
 | **D26 — Where the tool allowlist is enforced** | In the **orchestrator**, before the permission gate and before the executor. A tool not on the agent's list never reaches the gate. Defence in depth: the executor *also* refuses an unregistered tool. | A gate that could be talked into approving an unlisted tool would not be a gate. Enforcing the allowlist first means the narrowest control is also the outermost one, and the permission gate is never asked about a tool the agent has no business calling. The executor's own refusal is cheap and closes the failure where an unregistered tool runs at all. | 2026-12-12 |
 | **D27 — Tool-call limit and timeout defaults** | 8 tool calls, 120s wall clock, nesting depth 1, per run. | A model that keeps proposing tools must be stopped, and the run must say which limit it hit — a limit that silently truncated the answer would leave the owner guessing. The wall clock is generous because the v1 provider costs 20–40s per call (D10). The limits are **per run**, not per session: the second request in a session starts with a fresh budget. Nesting depth 1 means no agent may call another agent in this milestone. | 2026-12-12 |
+| **D28 — The HUD is hosted by the core process** | One Python process serves a loopback HTTP API, an event stream, and the built static bundle. Node is a build-time dependency only; nothing in the running system needs it. | The owner chose this over a separate Node server. One process means no IPC boundary to design, no second port to secure, and no question about which process holds the truth. The cost is that the core now serves HTTP: the server binds to `127.0.0.1` only, requires a per-session token on every request, and sends no CORS headers. The HUD holds **no state** — every fact it shows is read from the core at the moment it is asked for. | 2026-12-16 |
+| **D29 — The core event bus** | `casper/core/events.py`: a `publish`/`subscribe` bus carrying **nine** event names — `request.started`, `text.delta`, `request.finished`, `tool.call`, `tool.refused`, `permission.pending`, `permission.decision`, `subsystem.health`, `voice.state` — each keyed by the `request_id` that already ties one request end to end. | The HUD and the voice indicator both need to know what the core is doing as it happens, and neither may reach into the core to ask. The bus is a **projection, not a second source of truth**: a surface that missed an event re-reads the snapshot. Each subscriber gets its own queue, so a lagging surface cannot stall a tool call — a dropped event is always better than a stalled one. The nine names are deliberately **not** the provider vocabulary (D24): `TEXT`/`TOOL_CALL`/`USAGE` describe what a provider returned, while these describe what the core is doing. | 2026-12-16 |
+| **D30 — The approval seam** | One question, one surface. The `CompositeApprovalPrompt` routes it to the HUD when a browser is attached and healthy, and to the terminal otherwise. **Voice is never an approval channel.** | Two prompts for one decision are two chances to answer the same question, and the answer that arrived last would win. The HUD panel is preferred because it names the target and the arguments; the terminal is the fallback so the owner is never left with a question nobody can see. A HUD that disconnects mid-question resolves it as a **denial** — exactly as a timeout does — because an unanswered question is not consent. The voice subsystem has no path to a decision at all, in any phase, including a temporary one. | 2026-12-16 |
+| **D31 — The Kokoro runtime is ONNX, not PyTorch** | `kokoro-onnx` on `onnxruntime`, with `phonemizer` and the bundled espeak-ng. The `kokoro` package and its `torch`/`transformers`/`spacy-curated-transformers` chain are **not** used. | Verified against the packages' own metadata: `kokoro` 0.9.4 declares `torch`, and `misaki[en]` declares `spacy-curated-transformers`, which declares `torch>=1.12.0`. `kokoro-onnx` 0.6.1 declares only `onnxruntime`, `espeakng-loader` and `phonemizer` — and the espeak-ng binary ships inside the Windows wheel, so there is no separate native install. The install is roughly an order of magnitude smaller, and the `[voice]` extra pulls in no PyTorch. The Kokoro weights are Apache-2.0 and the wrapper is MIT. | 2026-12-16 |
+| **D32 — One owner per event** | Each of the nine event names (D29) has exactly one emitter: `request.started`, `text.delta` and `request.finished` belong to the **intelligence layer**; `tool.call` and `tool.refused` to the **orchestrator**; `permission.decision` to the **gate**; `permission.pending` to the **surface that is asking**; `subsystem.health` to the **core**; `voice.state` to the **voice subsystem**. A surface **forwards** an event it did not create; it never republishes it. | A surface that re-emits a core event delivers it twice, and the two deliveries are not equal: the HUD's reducer ends the stream on `request.finished`, so a `text.delta` that arrives after it is deleted before it is rendered — the answer vanishes. The rule also keeps the bus honest as a *projection*: a subscriber that sees an event once can rely on it having happened once. The ordering half of the rule is separate and equally firm: `text.delta` must be published **before** `request.finished` for the same `request_id`. | 2026-12-16 |
+| **D33 — A surface's terminal read must not block the shared event loop** | The CLI reads the owner's line with `asyncio.to_thread(input, ...)`, never `input()` on the loop. | The terminal, the HUD server and the event stream share **one** event loop. A blocking `input()` freezes all three: the HUD cannot answer a request, the stream cannot deliver a frame, and the permission prompt cannot be answered while the owner is still being asked. The read moves to a worker thread, so the loop stays free. `KeyboardInterrupt` is still raised in the main thread by the signal handler, so an interrupt at the prompt stops the session as before. | 2026-12-17 |
+| **D34 — A turn is identified by its `request_id`, not by a slice of the history** | Every message committed for a request carries that `request_id`; a turn is read back with `engine.turn_messages(request_id)`. | The terminal and the HUD talk to the **same** engine, so the history is shared. A slice taken while the other surface is mid-turn holds that turn's messages too, and both turns are then recorded — the owner's transcript shows one question twice. The request id is what makes a turn identifiable, so it is stamped on the messages and used to read them back. A message with no request id belongs to no request and is never claimed by one. | 2026-12-17 |
+| **D35 — A permission question is named by the gate, and the name travels with the decision** | The gate mints a `prompt_id` for every question it asks, hands it to the surface that asks, and carries it on the `PermissionDecision`, the audit entry and the `permission.decision` event. The HUD matches a pending question on that id. | The `request_id` says which *turn* a decision belongs to; a turn can ask about the same tool twice. A surface that had no id to match on fell back to the tool name, and one decision then removed **every** pending question about that tool — the second question vanished from the panel without ever being answered, and the owner answered a card that was no longer on screen. The gate is the only component that knows a question was asked, so it is the only one that can name it. One id, minted once, carried end to end. | 2026-12-17 |
 
 **Rationale for D9–D12 in full.** The v1 provider is deliberately not a first-party vendor SDK. The owner runs a local gateway that speaks the OpenAI-compatible chat API, and building against that standard interface means the vendor is a configuration value rather than an architectural commitment: pointing CASPER at a paid provider later means changing the base URL, the model name and the credential, and nothing else. That satisfies ARCHITECTURE.md §3.2's requirement that adding a provider must not require changes anywhere above the provider boundary — and it satisfies it in the strongest available form, where adding a provider requires no code at all.
 
@@ -686,6 +694,94 @@ The test suite proves this with a **real TLS handshake** against a local server,
 
 **Rule.** Everything the UI can show about an action is also available in the log — the UI is a view over the same state, not a separate truth.
 
+#### Implementation — the HUD (D28)
+
+The HUD is a React + TypeScript + Tailwind single-page app in `hud/`, built
+with Vite into static files. Node is a **build-time** dependency only: the
+core serves the built bundle from the same process that runs the assistant
+(D28).
+
+**The core side** is `casper/hud/server.py`, a loopback HTTP server written
+on the standard library's `asyncio` streams — no web framework, because the
+house rule is that the standard library wins and the surface is small enough
+that a framework would be a dependency with nothing to gain.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/snapshot` | Everything the HUD renders cold, in one read |
+| `GET /api/health` | The core's subsystem health report |
+| `GET`/`PATCH /api/settings` | The owner's settings, read and changed through `UserSettings` |
+| `GET /api/audit`, `GET /api/audit/summary` | The permission decisions, and their counts |
+| `GET /api/runs`, `GET /api/runs/{request_id}` | The retained runs, indexed by request |
+| `GET /api/conversations`, `GET /api/conversations/{id}` | The stored conversations |
+| `GET /api/memory`, `GET /api/memory/{id}` | The stored memories |
+| `GET /api/providers/calls`, `GET /api/providers/calls/{request_id}` | The provider-call projection |
+| `POST /api/chat` | Send a message; the answer arrives as `text.delta` events |
+| `POST /api/permissions/{prompt_id}/answer` | Answer one outstanding question |
+| `GET /events` | The event stream (Server-Sent Events) |
+
+**Security model.** The server binds to `127.0.0.1` and never to a wildcard
+address. Every request must carry the per-session token in the
+`x-casper-token` header, compared in constant time; the event stream accepts
+it as a query parameter because a browser's `EventSource` cannot set a
+header. No CORS headers are sent, so a page from another origin cannot read
+a response. The server exposes no way to run a tool directly: a request that
+would cause a side effect goes through the same gate as a terminal request,
+and the gate decides. Path traversal out of the bundle directory is refused.
+
+**The `Host` header is checked on every request.** Only `127.0.0.1`,
+`localhost` and `[::1]`, optionally followed by a port, are accepted — the
+whole value, not a prefix of it. A name that resolves to loopback could
+otherwise let a foreign page talk to the core through the owner's own
+browser.
+
+**The token travels in the URL's fragment, not its query string.** A
+fragment is never sent to the server, so it never lands in the server's log
+or in a `Referer` header; and a browser cannot attach a header to a page
+navigation, so the printed URL could not load otherwise. The page reads the
+fragment, keeps the token in memory, and clears it from the address bar.
+
+**The HUD holds no state.** Every fact it returns is read from the core at
+the moment it is asked for. The exception is the permission answer
+transport, which is a promise the HUD prompt is already waiting on — the
+gate still decides, and still records exactly one audit entry.
+
+**The server forwards events; it never publishes them** (D32). A browser
+turn is recorded in the conversation store with its `request_id`, so the
+snapshot can tell the HUD that the turn it kept locally is the turn the core
+now holds — otherwise the same turn would be shown twice after a refresh.
+
+#### Implementation — the voice subsystem
+
+`casper/voice/` is an optional interface, not a replacement for the core.
+Nothing in the core imports it; the CLI does, when the owner asked for
+voice. `import casper.voice` works with none of the voice extras installed,
+because every heavy import is inside the adapter that needs it.
+
+| Module | Role |
+|---|---|
+| `subsystem.py` | The face of the subsystem: state, lifecycle, the one entry point the CLI calls |
+| `pipeline.py` | The turn state machine: listen → transcribe → ask → speak |
+| `stt.py` | faster-whisper, behind a `SpeechToText` protocol |
+| `tts.py` | Kokoro through ONNX (D31), behind a `TextToSpeech` protocol |
+| `wake.py` | Wake-word detection, with a pre-roll buffer |
+| `audio_io.py` | The microphone and the speaker, behind two protocols |
+| `text_cleaner.py` | Markdown and notation rendered as something worth hearing |
+
+**The five states** are the contract with the HUD: `idle`, `listening`,
+`thinking`, `speaking`, `blocked`. `voice.state` events carry them, and the
+HUD renders them.
+
+**Voice never approves.** There is no path from a transcript to a permission
+decision in the voice package, and no hook that would let one be added
+(D30). When a prompt arises the subsystem moves to `blocked` and speaks a
+notice; the gate's own timeout is the only clock.
+
+**Degradation is the normal case.** A missing model file, a missing
+microphone, a missing sound card, or a failed synthesis each produce a
+warning and a text-only answer. The answer is never lost, and CASPER never
+crashes because a microphone is unplugged.
+
 ### 3.17 Authentication & Permissions
 
 **Responsibility.** Decide what may happen, and with whose credential.
@@ -980,7 +1076,7 @@ Two tiers, deliberately separate:
 
 | Tier | Contents | Example |
 |---|---|---|
-| **User settings** (editable in the UI) | Voice selection and speed, default model, wake-word sensitivity, UI preferences, privacy toggles | `voice = "deep_male_warm"`, `wake_sensitivity = 0.7` |
+| **User settings** (editable in the UI) | Voice selection and speed, default model, wake-word sensitivity, UI preferences, privacy toggles | `voice = "am_michael"`, `wake_sensitivity = 0.7` |
 | **System config** (file, restart to apply) | Provider endpoints, model names, log level, memory paths, tool allowlists | `log_level = "info"` |
 
 **Provider configuration (D9–D10).** The v1 provider's base URL, model name and credential name are all configuration values, read at startup and never hardcoded in the adapter. The base URL and model belong in the system config; the credential is referenced by name only, and the secret itself is fetched from the OS credential store at call time. Changing provider is a configuration change, not a code change.
@@ -1149,17 +1245,17 @@ Where the system is designed to grow, without restructuring:
 | # | Question | Blocks | Status |
 |---|---|---|---|
 | 1 | Primary implementation language and runtime (see §10.1) | Everything downstream | **Resolved — D1, Python 3.12+** |
-| 2 | Core-vs-hybrid process structure, and how the UI is hosted | Phases 1, 7 | **Partly resolved — D4, single process for now; UI hosting still open** |
+| 2 | Core-vs-hybrid process structure, and how the UI is hosted | Phases 1, 7 | **Resolved — D28: the core process serves the HUD.** One Python process exposes the loopback API, the event stream and the static bundle; Node is build-time only. D4's "the UI is a later phase" is superseded for the HUD. |
 | 3 | Which AI providers to support in v1, and the model-routing policy | Phase 2 | **Resolved — D9–D11: one provider-agnostic adapter over the OpenAI-compatible chat API, pointed at the local OmniRoute gateway with free models; no fallback chain in v1.** |
 | 4 | Local models: include at launch, or later? | Phases 2, 4 | **Resolved — D12: not at launch; revisit in Phase 4 alongside the memory store.** |
 | 5 | Memory store: SQLite only, or SQLite + semantic search from the start? | Phase 4 | **Resolved — D13/D14: SQLite only, keyword retrieval. Semantic search returns as a new `MemoryStore` if keyword retrieval measurably falls short.** |
 | 5a | How should the router classify a request, and how much may it claim about a model's capabilities? | Phase 2 | **Resolved — D16/D17: deterministic keyword classification (no model call), and every capability claim carries a confidence — verified, configured or unknown.** |
-| 6 | TTS approach (local vs cloud) and the specific voice satisfying the identity | Phase 5 | Open |
-| 7 | Wake-word engine and its licensing terms | Phase 5 | Open |
-| 8 | STT: local or cloud, and the privacy trade-off accepted | Phase 5 | Open |
+| 6 | TTS approach (local vs cloud) and the specific voice satisfying the identity | Phase 5 | **Resolved — D31: local, Kokoro through ONNX.** The voice names are Kokoro's own (`am_michael`, `bm_george`, …) and are set in the user settings; the owner picks the one that sounds like CASPER. |
+| 7 | Wake-word engine and its licensing terms | Phase 5 | **Resolved — openWakeWord.** The model is fetched from the package's own model list; the licence is Apache-2.0, and no model is downloaded by CASPER itself. Push-to-talk is the default and needs no model at all. |
+| 8 | STT: local or cloud, and the privacy trade-off accepted | Phase 5 | **Resolved — local, faster-whisper.** The audio never leaves the machine, and the model runs on CPU. The privacy trade-off is therefore no trade-off. |
 | 9 | Whether CASPER may run scheduled/background tasks while idle | Phase 6 | Open |
 | 10 | Desktop automation depth in v1 (app launch only, or full UI control) | Phase 6 | Open |
-| 11 | Whether a local HTTP API is exposed for external tools (e.g. MCP servers) | Phases 3, 6 | Open |
+| 11 | Whether a local HTTP API is exposed for external tools (e.g. MCP servers) | Phases 3, 6 | **Partly resolved — a loopback API now exists for the HUD (D28).** It is token-guarded, binds to `127.0.0.1` only, and is not an MCP server. Whether it becomes a general external interface is still open. |
 | 12 | Git hosting and backup policy for the repository and its local data | Phase 1 | **Partly resolved — D3, Git initialised; hosting and backup still open** |
 | 13 | Whether Python can carry the desktop-automation requirements, or whether D1 must be revisited | Phase 6 | Open — revisit if accessibility APIs prove unworkable from Python |
 | 14 | Should the local stores be encrypted at rest, and if so, how are the keys managed? | Phase 8 | **Open — deferred with the limitation documented (D23).** The stores are plaintext today. The threat model is local access, not a remote attacker; the mitigation available now is `conversation_logging: false`. Encryption needs a threat model and a key-management answer first — SQLCipher is a native dependency (D2), and application-level envelope encryption changes the stores' read path. ROADMAP.md task 8.12 carries it. |

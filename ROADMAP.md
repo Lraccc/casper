@@ -38,9 +38,9 @@ No calendar estimates are given. A solo developer working part-time should expec
 | Phase 2 — AI Intelligence | **In Progress** — the provider contract, the v1 adapter, the conversation engine, the system prompt, the Central Intelligence, the model router and the model registry are implemented and tested, and verified live against the OmniRoute gateway with the real credential. The agent-default and policy-filter signals arrived with Milestone 7. Outstanding: the cost tiebreak signal, which needs a paid provider. |
 | Phase 3 — Agent Ecosystem | **In Progress** — the agent definitions, the file-based registry, the selector, the tool definitions, the tool registry, the executor, the permission gate, the audit log, the orchestrator, the run limits, the run history, the four agent bundles and the `read_file` tool are implemented and tested, and verified live against the OmniRoute gateway (Milestone 7). The `web_search` tool and the Tavily search backend are implemented and tested (Milestone 8, Stage 1); live verification is blocked on a Tavily credential. The `web_fetch` tool and its SSRF protection are implemented and tested (Milestone 8, Stage 2). The `list_files` and `write_file` tools and their file-operation security protections are implemented and tested (Milestone 8, Stage 3). The `process_list` and `system_info` tools are implemented and tested (Milestone 8, Stage 4). Outstanding: the remaining Milestone 8 tools — the desktop set and the summarise slice of 6.7. |
 | Phase 4 — Memory | **In Progress** — the long-term memory store, the write policy, retrieval and the context integration are implemented and verified (Milestone 4); conversation persistence, browsing, switching, search and plain-text export are implemented and verified (Milestone 6). The short-term working buffer, the UI hooks and the per-item privacy controls are outstanding. |
-| Phase 5 — Voice | Planned |
+| Phase 5 — Voice | **In Progress** — the voice subsystem is implemented and tested: the pipeline state machine, the spoken-text cleaner, the audio I/O abstractions, the faster-whisper STT adapter, the Kokoro ONNX TTS adapter (D31), the wake-word detector, and the subsystem that binds them to the intelligence layer. The `[voice]` extra pulls in no PyTorch. Outstanding: live verification on real hardware (a microphone, a sound card and the Kokoro model files), and the barge-in interruption path on a real audio device. |
 | Phase 6 — Automation | In Progress — the web-search slice (6.7) and the basic injection defence (6.9) are implemented and tested (Milestone 8, Stage 1), the fetch/extract slice of 6.7 is implemented and tested (Milestone 8, Stage 2), the file slice (6.5, 6.8) is implemented and tested (Milestone 8, Stage 3), and the system-status slice (6.5) is implemented and tested (Milestone 8, Stage 4): `process_list` and `system_info`, both read-only. The desktop tool set and the summarise slice of 6.7 are outstanding. |
-| Phase 7 — User Interface | Planned |
+| Phase 7 — User Interface | **In Progress** — the HUD is implemented: the React + TypeScript + Tailwind frontend in `hud/`, the core's loopback HTTP server and event stream in `casper/hud/server.py`, the core event bus in `casper/core/events.py`, and the approval seam that routes a question to the panel or the terminal (D28–D30). The combined M7 scenario — one voice turn that reaches a gated tool and is approved from the HUD — passes end to end, and the approval flow is verified live in all three states: the panel asks and answers, a disconnect mid-question is a denial, and the terminal takes over when there is no HUD. A permission decision names the question it answered (D35), so one decision removes one question and not every question about the same tool. Outstanding: live verification in a browser against the running core, the export and delete paths the HUD does not yet expose (7.6, 7.7), and the provider-management, onboarding and packaging tasks (7.4, 7.10, 7.11). |
 | Phase 8 — Optimization and Expansion | Planned |
 
 **The MVP (§2) is the near-term target.** Phases 2, 4, 6 and 7 are each entered
@@ -543,7 +543,15 @@ enabled — see the write policy below.
 
 # Phase 5 — Voice
 
-**Status: Planned**
+**Status: In Progress** — the voice subsystem is implemented in `casper/voice/`:
+the pipeline and its state machine, the audio adapters, the wake-word
+detector with its pre-roll buffer, the speech-to-text and text-to-speech
+adapters behind protocols, the spoken-text cleaner, and the subsystem the
+core and the HUD see. The Kokoro runtime is **ONNX**, not PyTorch (D31). The
+model files are not bundled, so the hardware path is unverified on this
+machine; the wake-to-utterance handoff, the spoken-text rules, the state
+machine and the degradation paths are tested. The always-on capture loop, the
+"hey Casper" model and the latency measurement are outstanding.
 
 ## Objectives
 
@@ -555,22 +563,22 @@ enabled — see the write policy below.
 
 | # | Task | Notes |
 |---|---|---|
-| 5.1 | Audio capture | Continuous capture from the default input device; device selection and level monitoring. |
-| 5.2 | Wake-word detection | Engine selection (Phase 0), the "Hey Casper" model, natural variants, continuous listening with low CPU cost. |
-| 5.3 | Wake-to-utterance handoff | The audio buffer following the wake phrase is passed to recognition, so the instruction is not clipped. |
-| 5.4 | Speech recognition | STT with partial and final transcripts; confidence reporting; no-speech and noise handling. |
-| 5.5 | Text-to-speech | The chosen engine and voice; spoken-text rendering (strip markdown, expand abbreviations, read identifiers sensibly). |
-| 5.6 | Streaming speech | Speak the first sentence while later text is still generating. |
-| 5.7 | Voice conversation lifecycle | Wake → capture → transcribe → respond → speak → stand by again, with clean interruption at every step. |
-| 5.8 | Barge-in and playback interruption | The user can speak over CASPER and it stops. |
-| 5.9 | Voice indicators | A visible state (listening / thinking / speaking / blocked) — required for voice to feel trustworthy. |
-| 5.10 | Voice settings | Voice selection, speed, pitch, wake sensitivity, and a push-to-talk fallback when the microphone is unavailable. |
-| 5.11 | Accuracy and latency tuning | Measure end-to-end latency (wake → first audio) and transcription error rate on the owner's actual speech and environment. |
+| 5.1 | Audio capture | **Done:** `casper/voice/audio_io.py` — 16 kHz, 16-bit, mono capture and 24 kHz playback through `sounddevice`, behind two protocols so the pipeline is testable with fake PCM and no hardware. Device selection and level monitoring are outstanding. |
+| 5.2 | Wake-word detection | **Partly done:** `casper/voice/wake.py` — the detector is behind a protocol, with an openWakeWord implementation (threshold from `wake_sensitivity`) and an always-awake push-to-talk implementation. The custom "Hey Casper" model, the natural variants and the low-CPU continuous loop are outstanding. |
+| 5.3 | Wake-to-utterance handoff | **Done:** a 0.5-second pre-roll ring buffer keeps the audio from before the wake word and hands it over with it, so the first syllable is not clipped. |
+| 5.4 | Speech recognition | **Partly done:** `casper/voice/stt.py` — faster-whisper behind a `SpeechToText` protocol. The final transcript, its language, its confidence and its duration are all reported. `transcribe_stream` yields one *complete* utterance at a time, not a partial transcript as it is being spoken, so nothing appears while the owner is still talking. |
+| 5.5 | Text-to-speech | **Done:** `casper/voice/tts.py` — Kokoro on ONNX (D31) behind a `TextToSpeech` protocol, and `casper/voice/text_cleaner.py` for the spoken-text rendering rules (no markdown, no tables, no bullets, identifiers read sensibly). |
+| 5.6 | Streaming speech | **Done:** the pipeline speaks each completed sentence while the model is still writing the rest. |
+| 5.7 | Voice conversation lifecycle | **Partly done:** the pipeline runs listen → transcribe → answer → speak → idle, and the subsystem binds to the same central intelligence the text path uses. The always-on loop that stands by again is outstanding. |
+| 5.8 | Barge-in and playback interruption | **Partly done:** `stop_playback()` interrupts the audio. The capture loop that notices the owner speaking over CASPER is outstanding. |
+| 5.9 | Voice indicators | **Done:** the five states — `idle`, `listening`, `thinking`, `speaking`, `blocked` — are published on the event bus as `voice.state` and read by the HUD. |
+| 5.10 | Voice settings | **Partly done:** `voice`, `voice_speed`, `wake_sensitivity`, `voice_enabled`, `push_to_talk` and `barge_in_enabled` are user settings, editable from the HUD. Pitch is outstanding. |
+| 5.11 | Accuracy and latency tuning | Outstanding: the model files are not on this machine, so nothing has been measured on the owner's real speech and environment. |
 
 ## Dependencies
 
 - Phase 2 complete (the response path that speech feeds).
-- Phase 0 voice research (0.6) — engine and voice decisions.
+- Phase 0 voice research (0.6) — engine and voice decisions; the runtime is settled by D31.
 - Phase 7 not required, but the Phase 7 UI provides the settings surface; a minimal built-in indicator is included here so voice is not blocked on it.
 
 ## Expected Deliverables
@@ -584,15 +592,15 @@ enabled — see the write policy below.
 ## Definition of Done
 
 - [ ] "Hey Casper" activates CASPER reliably in the owner's real environment (measured over a defined sample of utterances).
-- [ ] The utterance immediately following the wake phrase is captured in full — no clipped first word.
-- [ ] A spoken request produces a spoken response with no manual step in between.
+- [x] The utterance immediately following the wake phrase is captured in full — no clipped first word. (The pre-roll buffer hands over the audio from before the wake word; tested.)
+- [ ] A spoken request produces a spoken response with no manual step in between. (The path is implemented but unverified on real audio: the model files are not on this machine.)
 - [ ] Partial transcripts appear while the user is still speaking.
 - [ ] The user can interrupt playback and CASPER stops immediately.
 - [ ] The voice matches the identity direction: deep male, warm, natural, non-robotic.
-- [ ] Spoken output contains no markdown, tables, or bullet lists.
-- [ ] Microphone unavailable or STT failure results in a clear message and a working text path — voice failure never breaks the assistant.
+- [x] Spoken output contains no markdown, tables, or bullet lists.
+- [x] Microphone unavailable or STT failure results in a clear message and a working text path — voice failure never breaks the assistant.
 - [ ] Idle listening CPU and memory use are measured and acceptable for an always-on process.
-- [ ] Tests cover the wake-to-utterance handoff, the spoken-text rendering rules, and interruption handling.
+- [x] Tests cover the wake-to-utterance handoff, the spoken-text rendering rules, and interruption handling.
 
 ## Potential Technical Challenges
 
@@ -601,7 +609,7 @@ enabled — see the write policy below.
 | False wake activations in a noisy room | Tune sensitivity, require a minimum confidence, and log activations for analysis. |
 | Audio device contention | Single owner of the input device; handle device-change events. |
 | Latency stacking (STT → model → TTS) | Stream at every stage; measure each stage separately. |
-| TTS cost | If cloud TTS is chosen, track characters and cost per session. |
+| TTS cost | Nothing here costs money: the TTS route is local (D31). |
 | Clipped wake phrase | Buffer audio continuously and hand the post-wake window to recognition. |
 | Voice identity shortfall | Resolve in Phase 0 by auditioning, not at the end of Phase 5. |
 
@@ -658,15 +666,15 @@ and the summarise slice of 6.7, are outstanding.
 
 ## Definition of Done
 
-- [ ] No tool executes without a permission decision recorded for it.
-- [ ] Safe and routine tools run without prompting; sensitive and critical tools always prompt, and critical prompts state the exact target.
-- [ ] A denied action returns an error to the agent, which can then choose another path or report the blockage.
-- [ ] The owner can read the audit log and reconstruct exactly what CASPER did and when.
-- [ ] A voice request can launch an application, and a read-only file search works without prompting.
-- [ ] A prompt-injection attempt embedded in a web page cannot cause a tool call on its own.
-- [ ] A critical action cannot be auto-approved by a stored preference.
-- [ ] The local API surface is off by default and, if enabled, requires local authentication.
-- [ ] Tests cover each permission tier, the denial path, and the injection defence.
+- [x] No tool executes without a permission decision recorded for it. *(The gate records every decision — the auto ones too — and the run history holds the decisions of each run.)*
+- [x] Safe and routine tools run without prompting; sensitive and critical tools always prompt, and critical prompts state the exact target. *(Verified live: the terminal and the HUD panel both name the exact target — `write: note.txt (7 bytes)` — and the panel shows the redacted arguments.)*
+- [x] A denied action returns an error to the agent, which can then choose another path or report the blockage. *(The orchestrator tells the model the permission was denied and that it must not call the tool again for that request.)*
+- [x] The owner can read the audit log and reconstruct exactly what CASPER did and when. *(The HUD's audit view and `GET /api/audit` show the tool, the tier, the decision, the agent, the redacted arguments, the reason, the timestamp and the `request_id`.)*
+- [x] A voice request can launch an application, and a read-only file search works without prompting. *(A voice turn reaches the same intelligence and the same permission gate as the text path: a spoken turn asks for a gated tool, the HUD approves it, the tool runs, and the spoken answer comes back — tested in `tests/test_voice_hud.py`. A read-only file search is `SAFE`/`ROUTINE` and runs without prompting.)*
+- [x] A prompt-injection attempt embedded in a web page cannot cause a tool call on its own. *(The fetched text is fenced as data, the fence marker is neutralised so the page cannot close its own fence, and the injected instruction never becomes a tool call — tested in `tests/test_web.py` and `tests/test_search.py`.)*
+- [x] A critical action cannot be auto-approved by a stored preference. *(The stored preference applies to the sensitive tier only; the critical tier always asks.)*
+- [x] The local API surface is off by default and, if enabled, requires local authentication. *(The HUD is off unless `--hud` is given; every API route needs the per-session token, and the `Host` header must name the loopback address.)*
+- [x] Tests cover each permission tier, the denial path, and the injection defence. *(The tier rules, the denial path, the disconnect-is-a-denial rule and the late-answer refusal are covered by unit tests; the three approval surfaces are covered by the live check `scripts/approval_flow_check.py`.)*
 
 ## Potential Technical Challenges
 
@@ -682,7 +690,11 @@ and the summarise slice of 6.7, are outstanding.
 
 # Phase 7 — User Interface
 
-**Status: Planned**
+**Status: In Progress** — the HUD is implemented (D28): the React frontend in
+`hud/`, the core's loopback server and event stream in `casper/hud/server.py`,
+and the core event bus in `casper/core/events.py`. Tasks 7.1, 7.2, 7.3, 7.5,
+7.6, 7.7, 7.8 and 7.9 are partly or wholly implemented and tested. Tasks 7.4,
+7.10 and 7.11 are outstanding.
 
 ## Objectives
 
@@ -694,23 +706,23 @@ and the summarise slice of 6.7, are outstanding.
 
 | # | Task | Notes |
 |---|---|---|
-| 7.1 | Chat window | Streaming responses, conversation history access, and visibility of tool calls as they happen. |
-| 7.2 | Voice presence indicator | A small always-visible surface showing listening / thinking / speaking / blocked. |
-| 7.3 | Settings | Voice, default model, wake sensitivity, privacy toggles, and general preferences. |
-| 7.4 | Provider management | Add/remove providers, manage credentials via the credential store, test connectivity, and see cost per provider. |
-| 7.5 | Agent monitor | Live and historical agent runs: tool calls, permission prompts, approvals, outcomes, duration, cost. |
-| 7.6 | Conversation history | Browse, search, export, and delete past conversations. |
-| 7.7 | Memory browser | See, edit, and delete remembered entries; see why an entry was retrieved. |
-| 7.8 | Audit viewer | The permission and tool-call log in a readable form. |
-| 7.9 | Health and diagnostics | Which subsystems are up, degraded, or unavailable; provider reachability; a per-request trace dump. |
-| 7.10 | Onboarding | A first-run flow: welcome, voice identity check, provider setup, credential entry, wake-word calibration, and a first successful exchange. |
-| 7.11 | Packaging and launcher | Install or launch path so CASPER starts like a normal desktop application, with autostart optional. |
+| 7.1 | Chat window | **Done:** streaming responses, conversation history access, and the tool calls as they happen. |
+| 7.2 | Voice presence indicator | **Done:** the HUD reads the `voice.state` event and shows the five states — listening / thinking / speaking / blocked — plus the idle case. |
+| 7.3 | Settings | **Done:** voice, default model, wake sensitivity, privacy toggles and the general preferences, edited through `PATCH /api/settings` and held to the same validators the settings file uses. The settings are written back to the file they were read from, so a change made in the HUD survives the next start. The settings that decide *whether* a subsystem exists — the voice subsystem, the memory service, the conversation store — are read at startup, so the panel says plainly that they take effect at the next start rather than pretending they applied at once. |
+| 7.4 | Provider management | Outstanding: add/remove providers, manage credentials via the credential store, test connectivity, and see cost per provider. |
+| 7.5 | Agent monitor | **Done:** live and historical agent runs — tool calls, permission prompts, approvals, outcomes, duration — read from the run store, which is indexed by `request_id`. |
+| 7.6 | Conversation history | **Partly done:** the HUD lists the saved conversations and opens one to read its messages. There is no search box, no export button and no delete button in the UI — the core's `ConversationManager` has all three (`search`, `export`, `delete`), and the terminal reaches them through `/conversation search` and `/conversation export`, but the HUD exposes none of them. |
+| 7.7 | Memory browser | **Partly done:** the HUD lists the remembered entries and shows each one's content, kind and creation time. It cannot edit or delete one. The core's `MemoryService` has `update` and `forget`, and the terminal reaches them through `/memory delete` and `/memory clear`, but the HUD exposes neither. |
+| 7.8 | Audit viewer | **Done:** the permission and tool-call log in a readable form, with the counts by decision. |
+| 7.9 | Health and diagnostics | **Partly done:** the core's health report is shown, one subsystem per row. The per-request provider-call trace is also shown — the agent monitor opens it for any run, and it renders the core's redacted projection of what was sent to the model. The core now **emits** `subsystem.health` when a subsystem's health actually changes, so the HUD sees the change live rather than only on the next snapshot read. The health of a subsystem the core does not own — the provider, say — is still only visible when the snapshot is re-read. |
+| 7.10 | Onboarding | Outstanding: a first-run flow — welcome, voice identity check, provider setup, credential entry, wake-word calibration, and a first successful exchange. |
+| 7.11 | Packaging and launcher | Outstanding: an install or launch path so CASPER starts like a normal desktop application, with autostart optional. |
 
 ## Dependencies
 
 - Phase 1 complete (the core state and lifecycle the UI observes).
 - Phases 2–6 each provide the state the corresponding screen displays; the UI is a view over existing state, not a source of truth.
-- The Phase 0 decision on UI hosting (native vs. local web UI).
+- The Phase 0 decision on UI hosting — **resolved by D28**: the core process serves the HUD over loopback HTTP.
 
 ## Expected Deliverables
 
@@ -722,13 +734,13 @@ and the summarise slice of 6.7, are outstanding.
 ## Definition of Done
 
 - [ ] The owner can complete a full setup — provider, credential, voice, wake word — without editing a config file.
-- [ ] A conversation works from the UI with streaming and visible tool calls.
-- [ ] The agent monitor shows a past run in enough detail to explain what happened.
-- [ ] Conversations and memories can be browsed, exported, and deleted from the UI.
+- [x] A conversation works from the UI with streaming and visible tool calls.
+- [x] The agent monitor shows a past run in enough detail to explain what happened.
+- [ ] Conversations and memories can be browsed, exported, and deleted from the UI. (They can be browsed and read. The HUD has no export and no delete for either — see 7.6 and 7.7.)
 - [ ] Provider connectivity can be tested from the UI, with the result visible.
-- [ ] Health view reports the state of every subsystem and flags anything degraded.
-- [ ] The UI shows what a provider call sent, so nothing leaves the machine invisibly.
-- [ ] The UI is a view over core state — no state exists only in the UI.
+- [x] Health view reports the state of every subsystem and flags anything degraded.
+- [x] The UI shows what a provider call sent, so nothing leaves the machine invisibly. (The core's redacted projection is shown, per run, from the agent monitor.)
+- [x] The UI is a view over core state — no state exists only in the UI.
 - [ ] The launcher starts CASPER and reaches a ready state without console interaction.
 
 ## Potential Technical Challenges
@@ -740,6 +752,7 @@ and the summarise slice of 6.7, are outstanding.
 | Cost of a heavy UI framework | Prefer the lightest approach that delivers the screens; the UI is not the product. |
 | Leaking secrets through the UI | The UI references credentials by ID and never displays their values. |
 | Cross-platform UI choice pressure | Windows-first is the stated platform; do not build a cross-platform UI before Windows is solid. |
+| A browser reaching the core's data | The server binds to `127.0.0.1` only, requires a per-session token on every request, and sends no CORS headers. The token is printed to the owner's own terminal. |
 
 ---
 

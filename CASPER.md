@@ -163,7 +163,7 @@ Any AI coding agent working on this project should:
 
 ## 12. Project Status
 
-**Current phase:** Phase 4 — Memory, with Phase 3 (Agent Ecosystem) now in progress. Phase 1 (Core Foundation) is complete; Phase 2 (AI Intelligence), Phase 3 (Agent Ecosystem) and Phase 4 (Memory) are in progress.
+**Current phase:** Phase 4 — Memory, with Phases 3 (Agent Ecosystem), 5 (Voice) and 7 (User Interface) also in progress. Phase 1 (Core Foundation) is complete; Phase 2 (AI Intelligence), Phase 3 (Agent Ecosystem), Phase 4 (Memory), Phase 5 (Voice) and Phase 7 (User Interface) are in progress.
 
 The documentation foundation exists and the Phase 1 core runtime is implemented and tested: lifecycle, configuration, credential storage, structured logging with redaction, the domain types, the error taxonomy and the `casper` command. The Phase 2 conversation slice is also in place and verified live against the local gateway: the provider adapter, the credential store that reads the gateway's own keychain entry, the conversation engine that holds a session's context, CASPER's system prompt, and an interactive `casper` session that answers and remembers what you said.
 
@@ -266,12 +266,32 @@ Agents and tools are declarative files. The four built-in bundles are written to
 `<data_dir>/agents/` on first run and you can edit them; adding an agent is
 adding a file, with no code change. `/agents` and `/tools` show what is there.
 
-What does *not* exist yet: voice, summarising a fetched page, shell
-access, desktop control, and the volume and media controls. The System agent
-holds its two read-only tools; the desktop half of it — launching
-applications, controlling windows — is still to come. No agent may call
-another agent yet. CASPER's system prompt says plainly what it can and
-cannot do, rather than letting the model imply otherwise.
+What does *not* exist yet: summarising a fetched page, shell access,
+desktop control, and the volume and media controls. The System agent holds its two
+read-only tools; the desktop half of it — launching applications, controlling
+windows — is still to come. No agent may call another agent yet. CASPER's
+system prompt says plainly what it can and cannot do, rather than letting the
+model imply otherwise.
+
+**Voice and the HUD are in place, and both are optional.** Voice is an
+interface on the same assistant, not a different one: a spoken request becomes
+an ordinary request, and the answer comes back as text as well as sound. It
+speaks sentence by sentence while the model is still writing, and every
+failure — no microphone, no model, a failed transcription — degrades to text
+with a message rather than breaking the assistant.
+
+The HUD is a dashboard the core process serves, so there is one truth and one
+process; the browser reads what it asks for and holds nothing of its own. It
+shows the conversation, the agent runs, the tool calls, the audit decisions,
+the memory and the voice state. Its approval panel is a surface, not a second
+permission system: the gate still decides, and the question goes to one
+surface — the panel when a browser is attached, the terminal otherwise. A
+browser that disconnects mid-question is a refusal, never an approval.
+
+**Voice never approves.** There is no path from a transcript to a permission
+decision anywhere in the voice code. A prompt moves the voice to `blocked` and
+says so out loud; the gate's own timeout is the only clock, and a timeout is a
+refusal. The HUD is where a decision is made — the voice is told, not asked.
 
 One thing worth knowing about the free models: they do not all call tools.
 Some narrate what they would do and stop. The agent machinery is not at
